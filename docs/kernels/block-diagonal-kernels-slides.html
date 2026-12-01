@@ -1,0 +1,1207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MR_AHA: the block-diagonal kernels, step by step</title>
+<!-- Fonts: Newsreader (display), IBM Plex Sans (body), JetBrains Mono (code) -->
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* ===========================================
+   THEME: engineering notebook
+   Paper, ink and four memory colors used consistently:
+   DRAM = vermilion, L2 = slate, shared memory = amber, registers = teal.
+   Change the whole look here.
+   =========================================== */
+:root {
+    --stage-bg: #1b1c20;
+    --slide-bg: #f3efe6;
+    --paper-2: #e9e3d6;
+    --ink: #1d1f24;
+    --ink-2: #4a4d55;
+    --ink-3: #8a8c92;
+    --rule: #cfc7b6;
+    --dram: #d4482c;
+    --l2: #3b5b92;
+    --smem: #c98a12;
+    --reg: #0f7c74;
+    --dram-soft: #f4d6cd;
+    --l2-soft: #d5ddeb;
+    --smem-soft: #f3e2bd;
+    --reg-soft: #cfe7e3;
+
+    --font-display: 'Newsreader', Georgia, serif;
+    --font-body: 'IBM Plex Sans', sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+
+    --pad: 96px;
+    --ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+/* ===========================================
+   FIXED 16:9 STAGE: MANDATORY BASE STYLES (viewport-base.css, in full)
+   =========================================== */
+html,
+body {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: var(--stage-bg, #000);
+}
+.deck-viewport {
+    position: fixed;
+    inset: 0;
+    overflow: hidden;
+    background: var(--stage-bg, #000);
+}
+.deck-stage {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    transform-origin: 0 0;
+    background: var(--slide-bg, #fff);
+}
+.slide {
+    position: absolute;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    display: block;
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+    background: var(--slide-bg, #fff);
+}
+.slide.active,
+.slide.visible {
+    visibility: visible;
+    opacity: 1;
+    pointer-events: auto;
+    z-index: 1;
+}
+img,
+video,
+canvas,
+svg {
+    max-width: 100%;
+    max-height: 100%;
+}
+.deck-controls {
+    position: fixed;
+    left: 50%;
+    bottom: 22px;
+    transform: translateX(-50%);
+    z-index: 1000;
+}
+@media print {
+    html,
+    body {
+        width: 1920px;
+        height: auto;
+        overflow: visible;
+        background: #fff;
+    }
+    .deck-viewport {
+        position: static;
+        overflow: visible;
+        background: #fff;
+    }
+    .deck-stage {
+        position: static;
+        width: auto;
+        height: auto;
+        transform: none !important;
+        background: none;
+    }
+    .slide {
+        position: relative;
+        display: block !important;
+        visibility: visible !important;
+        opacity: 1 !important;
+        pointer-events: auto !important;
+        width: 1920px;
+        height: 1080px;
+        break-after: page;
+        page-break-after: always;
+    }
+    .slide:last-child {
+        break-after: auto;
+        page-break-after: auto;
+    }
+    .deck-controls {
+        display: none !important;
+    }
+    .step { opacity: 1 !important; transform: none !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.2s !important;
+    }
+}
+
+/* ===========================================
+   PAPER BACKGROUND
+   Faint engineering grid on every slide.
+   =========================================== */
+.slide {
+    font-family: var(--font-body);
+    color: var(--ink);
+    background-color: var(--slide-bg);
+    background-image:
+        linear-gradient(rgba(29,31,36,0.045) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(29,31,36,0.045) 1px, transparent 1px);
+    background-size: 48px 48px;
+    background-position: -1px -1px;
+}
+
+/* ===========================================
+   SLIDE CHROME: running header and folio
+   =========================================== */
+.chrome {
+    position: absolute;
+    left: var(--pad); right: var(--pad); top: 44px;
+    display: flex; justify-content: space-between;
+    font-family: var(--font-mono); font-size: 20px; letter-spacing: 0.06em;
+    color: var(--ink-3); text-transform: uppercase;
+}
+.folio {
+    position: absolute; right: var(--pad); bottom: 44px;
+    font-family: var(--font-mono); font-size: 20px; color: var(--ink-3);
+}
+.src {
+    position: absolute; left: var(--pad); bottom: 44px;
+    font-family: var(--font-mono); font-size: 20px; color: var(--ink-3);
+}
+
+/* ===========================================
+   TYPOGRAPHY
+   =========================================== */
+.body { position: absolute; left: var(--pad); right: var(--pad); top: 120px; bottom: 110px; }
+h1 { font-family: var(--font-display); font-weight: 400; font-size: 120px; line-height: 1.02; letter-spacing: -0.015em; }
+h2 { font-family: var(--font-display); font-weight: 400; font-size: 68px; line-height: 1.08; letter-spacing: -0.01em; margin-bottom: 18px; }
+h2 em, h1 em { font-style: italic; color: var(--dram); }
+h3 { font-family: var(--font-body); font-weight: 600; font-size: 30px; margin-bottom: 10px; }
+.kicker { font-family: var(--font-mono); font-size: 22px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--dram); margin-bottom: 14px; }
+p, li { font-size: 28px; line-height: 1.45; color: var(--ink-2); }
+.lead { font-size: 34px; line-height: 1.4; color: var(--ink); max-width: 1500px; }
+ul.clean { list-style: none; }
+ul.clean li { padding-left: 34px; position: relative; margin-bottom: 12px; }
+ul.clean li::before { content: ""; position: absolute; left: 4px; top: 16px; width: 14px; height: 3px; background: var(--ink); }
+code, .mono { font-family: var(--font-mono); font-size: 0.86em; color: var(--ink); background: rgba(29,31,36,0.06); padding: 1px 6px; border-radius: 3px; }
+.small { font-size: 23px; }
+b, strong { color: var(--ink); font-weight: 600; }
+
+/* Memory-color text helpers */
+.c-dram { color: var(--dram); } .c-l2 { color: var(--l2); } .c-smem { color: var(--smem); } .c-reg { color: var(--reg); }
+
+/* ===========================================
+   LAYOUT HELPERS
+   =========================================== */
+.row { display: flex; gap: 48px; }
+.col { flex: 1; min-width: 0; }
+.card { background: rgba(255,255,255,0.55); border: 2px solid var(--ink); border-radius: 4px; padding: 28px 32px; box-shadow: 6px 6px 0 rgba(29,31,36,0.12); }
+.card p, .card li { font-size: 25px; }
+.tag { display: inline-block; font-family: var(--font-mono); font-size: 19px; padding: 3px 10px; border-radius: 3px; color: #fff; margin-right: 8px; vertical-align: 3px; }
+.tag.dram { background: var(--dram); } .tag.l2 { background: var(--l2); } .tag.smem { background: var(--smem); } .tag.reg { background: var(--reg); } .tag.ink { background: var(--ink); }
+
+/* ===========================================
+   TABLES
+   =========================================== */
+table.t { border-collapse: collapse; width: 100%; font-size: 25px; }
+table.t th { text-align: left; font-family: var(--font-mono); font-size: 20px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--ink-3); border-bottom: 2px solid var(--ink); padding: 10px 14px; }
+table.t td { padding: 11px 14px; border-bottom: 1px solid var(--rule); color: var(--ink-2); vertical-align: top; }
+table.t td:first-child { color: var(--ink); font-weight: 500; }
+table.t .num { text-align: right; font-family: var(--font-mono); }
+
+/* ===========================================
+   STEP-BY-STEP BUILDS
+   Elements with class .step appear one per key press, in DOM order
+   (or by data-order). Next slide when none are left.
+   =========================================== */
+.step { opacity: 0; transform: translateY(14px); transition: opacity 0.45s var(--ease), transform 0.45s var(--ease); }
+.step.shown { opacity: 1; transform: none; }
+.hl { transition: background 0.35s, color 0.35s, box-shadow 0.35s; }
+
+/* Entrance animation of slide content */
+.slide .rise { opacity: 0; transform: translateY(24px); transition: opacity 0.7s var(--ease), transform 0.7s var(--ease); }
+.slide.visible .rise { opacity: 1; transform: none; }
+.slide.visible .rise:nth-child(2) { transition-delay: 0.08s; }
+.slide.visible .rise:nth-child(3) { transition-delay: 0.16s; }
+.slide.visible .rise:nth-child(4) { transition-delay: 0.24s; }
+
+/* ===========================================
+   TITLE SLIDE
+   =========================================== */
+.title-slide .body { top: 200px; }
+.title-slide h1 { max-width: 1500px; }
+.title-slide .sub { font-size: 36px; color: var(--ink-2); margin-top: 36px; max-width: 1300px; line-height: 1.4; }
+.title-slide .meta { position: absolute; left: var(--pad); bottom: 96px; font-family: var(--font-mono); font-size: 22px; color: var(--ink-3); line-height: 1.7; }
+.legend { position: absolute; right: var(--pad); bottom: 96px; display: grid; grid-template-columns: auto auto; gap: 14px 22px; align-items: center; font-family: var(--font-mono); font-size: 22px; color: var(--ink-2); }
+.legend i { display: inline-block; width: 40px; height: 22px; border-radius: 2px; }
+
+/* ===========================================
+   SECTION DIVIDER SLIDES
+   =========================================== */
+.divider { background-color: var(--ink); background-image: linear-gradient(rgba(255,255,255,0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.05) 1px, transparent 1px); }
+.divider .chrome, .divider .folio { color: #8d8f96; }
+.divider .num { font-family: var(--font-display); font-style: italic; font-size: 260px; color: var(--dram); line-height: 1; }
+.divider h2 { color: #f3efe6; font-size: 104px; }
+.divider p { color: #b9b6ad; font-size: 34px; max-width: 1300px; }
+
+/* ===========================================
+   DIAGRAM PRIMITIVES (cells, bars)
+   =========================================== */
+.cell { display: inline-flex; align-items: center; justify-content: center; font-family: var(--font-mono); border: 2px solid var(--ink); background: #fff; }
+.bar { height: 46px; border: 2px solid var(--ink); display: flex; align-items: center; padding-left: 14px; font-family: var(--font-mono); font-size: 21px; color: var(--ink); white-space: nowrap; }
+
+/* Kitchen / memory hierarchy */
+.hier { display: flex; align-items: flex-end; gap: 30px; height: 520px; }
+.tier { flex: 1; border: 2px solid var(--ink); border-radius: 4px; padding: 22px 24px; display: flex; flex-direction: column; justify-content: flex-end; box-shadow: 6px 6px 0 rgba(29,31,36,0.12); }
+.tier .what { font-family: var(--font-display); font-size: 40px; color: var(--ink); line-height: 1.05; }
+.tier .gpu { font-family: var(--font-mono); font-size: 21px; margin-top: 10px; }
+.tier p { font-size: 22px; margin-top: 10px; line-height: 1.35; }
+
+/* Triangle grid (packed order) */
+.tri { display: grid; gap: 6px; }
+.tri .cell { width: 84px; height: 84px; font-size: 24px; }
+.tri .cell.mirror { background: transparent; border-style: dashed; color: var(--ink-3); }
+.tri .cell.on { background: var(--dram); color: #fff; }
+.tri .cell.done { background: var(--dram-soft); }
+.tri .lab { display: inline-flex; align-items: center; justify-content: center; font-family: var(--font-mono); font-size: 20px; color: var(--ink-3); }
+
+/* Walk table on the specialized slide */
+.walk { border-collapse: collapse; font-family: var(--font-mono); font-size: 24px; }
+.walk th { font-weight: 600; color: var(--ink-3); padding: 8px 18px; border-bottom: 2px solid var(--ink); text-align: left; }
+.walk td { padding: 9px 18px; border-bottom: 1px solid var(--rule); color: var(--ink); }
+.walk td.ref { color: var(--reg); }
+.walk td.mir { color: var(--l2); }
+
+/* Thread grid of the tiled kernel */
+.tgrid { display: grid; grid-template-columns: repeat(16, 44px); gap: 4px; }
+.tgrid div { width: 44px; height: 30px; border: 1.5px solid var(--ink); background: #fff; }
+.tgrid div.row3 { background: var(--reg); border-color: var(--reg); }
+.tgrid div.col5 { background: var(--smem-soft); }
+.tgrid div.row3.col5 { background: var(--ink); border-color: var(--ink); }
+
+/* Flow arrows for loops */
+.flow { display: flex; align-items: center; gap: 18px; }
+.flow .box { border: 2px solid var(--ink); background: #fff; padding: 18px 22px; font-size: 24px; border-radius: 4px; min-width: 200px; text-align: center; box-shadow: 4px 4px 0 rgba(29,31,36,0.12); }
+.flow .arr { font-family: var(--font-mono); font-size: 34px; color: var(--ink-3); }
+
+/* Big numbers */
+.big { font-family: var(--font-display); font-size: 120px; line-height: 1; }
+.big small { font-size: 40px; color: var(--ink-2); }
+
+/* ===========================================
+   NON-SLIDE UI: progress bar, counter, edit button
+   =========================================== */
+.progress { position: fixed; left: 0; top: 0; height: 4px; background: var(--dram); z-index: 1001; transition: width 0.3s var(--ease); }
+.counter { font-family: var(--font-mono); font-size: clamp(11px, 1.1vw, 14px); color: #c8c4ba; background: rgba(0,0,0,0.45); padding: 6px 12px; border-radius: 4px; }
+.edit-hotzone { position: fixed; top: 0; left: 0; width: 80px; height: 80px; z-index: 10000; cursor: pointer; }
+.edit-toggle { position: fixed; top: 16px; left: 16px; z-index: 10001; opacity: 0; pointer-events: none; transition: opacity 0.3s ease; font-family: var(--font-mono); font-size: 13px; padding: 8px 12px; border: 1px solid #888; background: #fff; border-radius: 4px; cursor: pointer; }
+.edit-toggle.show, .edit-toggle.active { opacity: 1; pointer-events: auto; }
+.edit-toggle.active { background: var(--dram); color: #fff; border-color: var(--dram); }
+[contenteditable="true"] { outline: 2px dashed rgba(212,72,44,0.5); outline-offset: 4px; }
+</style>
+</head>
+<body>
+<div class="progress" id="progress"></div>
+<div class="edit-hotzone" aria-hidden="true"></div>
+<button class="edit-toggle" id="editToggle" title="Edit mode (E)">edit</button>
+
+<div class="deck-viewport">
+<main class="deck-stage" id="deckStage">
+
+<!-- ============ 1. TITLE ============ -->
+<section class="slide title-slide active" aria-label="Title">
+    <div class="chrome"><span>MR_AHA · CUDA backend</span><span>Block-diagonal stage</span></div>
+    <div class="body">
+        <div class="kicker rise">A step-by-step guide to the kernels</div>
+        <h1 class="rise">Two ways to multiply <em>millions</em> of tiny matrices</h1>
+        <p class="sub rise">The kernels specialized on <i>L</i> and the tiled kernel of the
+            <span class="mono">A<sup>H</sup>A</span> operator, read from the source and drawn one step at a time.</p>
+    </div>
+    <div class="meta">src/cuda/mr_kernels_bd.cu · src/cuda/mr_kernels_bdt.cu<br>code at mikecjz/MR_AHA main, 7afc8f7<br>← → or space to step · E to edit</div>
+    <div class="legend">
+        <i style="background:var(--dram)"></i><span>DRAM (main GPU memory)</span>
+        <i style="background:var(--l2)"></i><span>L2 cache</span>
+        <i style="background:var(--smem)"></i><span>shared memory</span>
+        <i style="background:var(--reg)"></i><span>registers</span>
+    </div>
+</section>
+
+<!-- ============ 2. WHERE THE TIME GOES ============ -->
+<section class="slide" aria-label="Where the time goes">
+    <div class="chrome"><span>Context</span><span>Where the time goes</span></div>
+    <div class="body">
+        <div class="kicker">One coil of the operator</div>
+        <h2>The block-diagonal multiply was <em>almost half</em> the GPU time</h2>
+        <div class="flow" style="margin:40px 0 50px">
+            <div class="box">pad × S<sub>c</sub></div><span class="arr">→</span>
+            <div class="box">forward FFT</div><span class="arr">→</span>
+            <div class="box" style="background:var(--dram);color:#fff;border-color:var(--dram)">block-diagonal<br>multiply</div><span class="arr">→</span>
+            <div class="box">inverse FFT</div><span class="arr">→</span>
+            <div class="box">crop × conj(S<sub>c</sub>)</div>
+        </div>
+        <div style="width:1700px">
+            <div style="display:flex;height:70px;border:2px solid var(--ink)">
+                <div style="width:5%;background:var(--paper-2)"></div>
+                <div style="width:24%;background:var(--l2-soft);border-left:2px solid var(--ink);display:flex;align-items:center;justify-content:center;font-family:var(--font-mono);font-size:22px">FFT 24 %</div>
+                <div style="width:45%;background:var(--dram);border-left:2px solid var(--ink);color:#fff;display:flex;align-items:center;justify-content:center;font-family:var(--font-mono);font-size:26px">block-diagonal 45 %</div>
+                <div style="width:24%;background:var(--l2-soft);border-left:2px solid var(--ink);display:flex;align-items:center;justify-content:center;font-family:var(--font-mono);font-size:22px">FFT 24 %</div>
+                <div style="width:3%;background:var(--paper-2);border-left:2px solid var(--ink)"></div>
+            </div>
+            <p class="small" style="margin-top:14px">Generic kernels, TITAN RTX, stack-of-stars problem (<span class="mono">MR_AHA_CUDA_PROFILE=1</span>). Pad 5 %, crop 3 %.</p>
+        </div>
+        <p class="lead" style="margin-top:40px">At every point of the upsampled k-space grid, a length-<i>L</i> vector is multiplied by that point's own Hermitian <i>L</i> × <i>L</i> matrix. This deck is about making that step fast.</p>
+    </div>
+    <div class="folio">02</div>
+</section>
+
+<!-- ============ 3. DIVIDER: BOTTLENECK ============ -->
+<section class="slide divider" aria-label="Part 1">
+    <div class="chrome"><span>Part 1</span><span>No GPU background needed</span></div>
+    <div class="body" style="top:220px">
+        <div class="num">1</div>
+        <h2>The bottleneck, in plain language</h2>
+        <p>What was slow, why it was slow, and the idea behind each fix, told as a kitchen.</p>
+    </div>
+    <div class="folio">03</div>
+</section>
+
+<!-- ============ 4. KITCHEN = MEMORY HIERARCHY ============ -->
+<section class="slide" aria-label="Kitchen analogy">
+    <div class="chrome"><span>Part 1 · Bottleneck</span><span>The kitchen</span></div>
+    <div class="body">
+        <h2>A GPU is a kitchen with a <em>far-away warehouse</em></h2>
+        <p class="lead" style="margin-bottom:34px">Thousands of cooks (<b>threads</b>) prepare one small dish each. Cooking is quick. Fetching what they need is not.</p>
+        <div class="hier">
+            <div class="tier step" style="height:100%;background:var(--dram-soft)">
+                <div class="what">Warehouse</div>
+                <div class="gpu c-dram">DRAM · tens of GB</div>
+                <p>Holds everything, including all the recipe cards. Each trip is slow.</p>
+            </div>
+            <div class="tier step" style="height:78%;background:var(--l2-soft)">
+                <div class="what">Pantry near the kitchen</div>
+                <div class="gpu c-l2">L2 cache · tens of MB</div>
+                <p>Keeps what was fetched recently. Much quicker to reach.</p>
+            </div>
+            <div class="tier step" style="height:58%;background:var(--smem-soft)">
+                <div class="what">Shared counter</div>
+                <div class="gpu c-smem">shared memory · ≈100–230 KB</div>
+                <p>Space a team of 256 cooks (a <b>thread block</b>) can share.</p>
+            </div>
+            <div class="tier step" style="height:40%;background:var(--reg-soft)">
+                <div class="what">Hands</div>
+                <div class="gpu c-reg">registers · ≤ 255 per thread</div>
+                <p>Instant, but each cook holds only so much.</p>
+            </div>
+        </div>
+    </div>
+    <div class="src">smaller and closer = faster →</div>
+    <div class="folio">04</div>
+</section>
+
+<!-- ============ 5. CARDS DOMINATE ============ -->
+<section class="slide" aria-label="Recipe cards dominate">
+    <div class="chrome"><span>Part 1 · Bottleneck</span><span>What has to move</span></div>
+    <div class="body">
+        <h2>The recipe card is far bigger than the dish</h2>
+        <p class="lead">Each grid point has <i>L</i> data values (the ingredients) and its own matrix (the recipe card). Only half the matrix is stored, (<i>L</i>² + <i>L</i>)/2 numbers, and that is still most of the bytes.</p>
+        <div style="margin-top:56px;display:grid;grid-template-columns:200px 1fr;gap:26px 30px;align-items:center;width:1700px">
+            <div class="mono" style="background:none;font-size:30px">L = 12</div>
+            <div>
+                <div class="bar step" style="width:calc(24 * 6px);background:var(--reg-soft)">24 data</div>
+                <div class="bar step" style="width:calc(78 * 6px);background:var(--dram);color:#fff;margin-top:8px">78 matrix values</div>
+            </div>
+            <div class="mono" style="background:none;font-size:30px">L = 72</div>
+            <div>
+                <div class="bar step" style="width:calc(144 * 0.55px + 60px);background:var(--reg-soft)">144</div>
+                <div class="bar step" style="width:1445px;background:var(--dram);color:#fff;margin-top:8px">2628 matrix values per point</div>
+            </div>
+        </div>
+        <div class="row step" style="margin-top:56px">
+            <div class="col card"><p><b>Memory-bound.</b> The GPU spends the stage waiting for deliveries, not computing. Faster arithmetic changes nothing. Only <b>fewer bytes moved</b> helps.</p></div>
+            <div class="col card"><p>For the stack-of-stars problem at <i>L</i> = 12, the cards, <span class="mono">phi2_toep</span>, take <b>14.3 GB</b>. Every application of the operator reads through them.</p></div>
+        </div>
+    </div>
+    <div class="folio">05</div>
+</section>
+
+<!-- ============ 6. THREE WASTES ============ -->
+<section class="slide" aria-label="Three wastes">
+    <div class="chrome"><span>Part 1 · Bottleneck</span><span>The original, generic kernel</span></div>
+    <div class="body">
+        <h2>The generic kernel wasted trips in <em>three</em> ways</h2>
+        <div class="row" style="margin-top:44px">
+            <div class="col card step">
+                <div class="big c-dram">2×</div>
+                <h3 style="margin-top:18px">Every card fetched twice</h3>
+                <p>The matrix is <b>Hermitian</b>: entry (<i>r</i>, <i>c</i>) fixes entry (<i>c</i>, <i>r</i>), so only half is stored. The kernel computed one output at a time and rebuilt a full column each time, so it fetched almost every stored entry twice.</p>
+            </div>
+            <div class="col card step">
+                <div class="big c-dram">1 <small>coil per pass</small></div>
+                <h3 style="margin-top:18px">One coil at a time</h3>
+                <p>A scan has many receive coils (8 to 32), and they all use <b>the same cards</b>. The whole card collection was read again for every coil.</p>
+            </div>
+            <div class="col card step">
+                <div class="big c-dram">≈12 <small>warps / SM</small></div>
+                <h3 style="margin-top:18px">Too few cooks at once</h3>
+                <p>Each cook needed private counter space for its <i>L</i> values (576 bytes at <i>L</i> = 72). Few cooks fit, so few deliveries were in flight and the memory's delivery rate (<b>bandwidth</b>) sat unused. H100: 1.1 TB/s of 3.35.</p>
+            </div>
+        </div>
+    </div>
+    <div class="src">warp = group of 32 threads · SM = one of the GPU's processors</div>
+    <div class="folio">06</div>
+</section>
+
+<!-- ============ 7. TWO FIXES ============ -->
+<section class="slide" aria-label="Two fixes">
+    <div class="chrome"><span>Part 1 · Bottleneck</span><span>The two fixes</span></div>
+    <div class="body">
+        <h2>Two kitchens, same three rules</h2>
+        <p class="lead">Read each card entry <b>once</b>, keep the ingredients <b>close</b>, serve <b>several coils</b> per trip.</p>
+        <div class="row" style="margin-top:44px">
+            <div class="col card step" style="border-color:var(--reg)">
+                <div class="kicker" style="color:var(--reg)">Small L (1–16) · specialized</div>
+                <h3 style="font-family:var(--font-display);font-weight:400;font-size:46px">One cook, everything in hand</h3>
+                <ul class="clean" style="margin-top:18px">
+                    <li>A version of the code is compiled for each <i>L</i>, so every value gets its own <span class="c-reg"><b>register</b></span>.</li>
+                    <li>Each card entry is read once and used for two outputs: as is, and mirrored.</li>
+                    <li>The cook holds <b>two coils</b> at once: one trip, two dishes.</li>
+                    <li>Limit: the hands fill up (<i>spilling</i>) above <i>L</i> ≈ 16.</li>
+                </ul>
+            </div>
+            <div class="col card step" style="border-color:var(--smem)">
+                <div class="kicker" style="color:var(--smem)">Large L (17–512) · tiled</div>
+                <h3 style="font-family:var(--font-display);font-weight:400;font-size:46px">A team with bulk deliveries</h3>
+                <ul class="clean" style="margin-top:18px">
+                    <li>256 cooks share a <span class="c-smem"><b>counter</b></span> and 16 neighboring dishes (a <b>tile</b>).</li>
+                    <li>Cards arrive in <b>panels</b>, one delivery for all 16 dishes.</li>
+                    <li>Each cook owns a few outputs; only its running sums stay in hand.</li>
+                    <li>Every panel serves <b>up to four coils</b> before the next one comes.</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+    <div class="folio">07</div>
+</section>
+
+<!-- ============ 8. DIVIDER: THE MATH ============ -->
+<section class="slide divider" aria-label="Part 2">
+    <div class="chrome"><span>Part 2</span><span>The computation</span></div>
+    <div class="body" style="top:220px">
+        <div class="num">2</div>
+        <h2>What one grid point computes</h2>
+        <p>The product, the packed triangle, and the layout both kernels are built around.</p>
+    </div>
+    <div class="folio">08</div>
+</section>
+
+<!-- ============ 9. PRODUCT + PACKED TRIANGLE ============ -->
+<section class="slide" aria-label="Packed triangle">
+    <div class="chrome"><span>Part 2 · Computation</span><span>The packed triangle</span></div>
+    <div class="body">
+        <h2>Row vector times Hermitian block, half of it stored</h2>
+        <div class="row" style="margin-top:30px">
+            <div class="col" style="flex:0 0 640px">
+                <p class="lead" style="font-family:var(--font-display);font-size:46px;color:var(--ink)">y<sub>o</sub> = Σ<sub>r</sub> v<sub>r</sub> A<sub>ro</sub></p>
+                <p style="margin:10px 0 30px">with A<sub>or</sub> = conj(A<sub>ro</sub>). The result overwrites <i>v</i> in place.</p>
+                <div class="tri" style="grid-template-columns:60px repeat(4,84px)">
+                    <span></span><span class="lab">c=0</span><span class="lab">c=1</span><span class="lab">c=2</span><span class="lab">c=3</span>
+                    <span class="lab">r=0</span><span class="cell" data-t="0">t0</span><span class="cell" data-t="1">t1</span><span class="cell" data-t="3">t3</span><span class="cell" data-t="6">t6</span>
+                    <span class="lab">r=1</span><span class="cell mirror">·</span><span class="cell" data-t="2">t2</span><span class="cell" data-t="4">t4</span><span class="cell" data-t="7">t7</span>
+                    <span class="lab">r=2</span><span class="cell mirror">·</span><span class="cell mirror">·</span><span class="cell" data-t="5">t5</span><span class="cell" data-t="8">t8</span>
+                    <span class="lab">r=3</span><span class="cell mirror">·</span><span class="cell mirror">·</span><span class="cell mirror">·</span><span class="cell" data-t="9">t9</span>
+                </div>
+                <p class="small" style="margin-top:18px"><i>L</i> = 4, upper triangle, packed column by column: (<i>L</i>²+<i>L</i>)/2 = 10 values.</p>
+            </div>
+            <div class="col">
+                <table class="t">
+                    <tr><th>Triangle</th><th>Column c holds</th><th>Offset of (r, c)</th></tr>
+                    <tr><td>upper</td><td>rows 0 … c</td><td class="mono" style="background:none">c(c+1)/2 + r</td></tr>
+                    <tr><td>lower</td><td>rows c … L−1</td><td class="mono" style="background:none">cL − c(c−1)/2 + r − c</td></tr>
+                </table>
+                <p class="small" style="margin:8px 0 34px"><span class="mono">mr_tri_offset</span>, <span class="mono">src/cuda/mr_internal.cuh</span></p>
+                <h3>Layouts: location runs fastest</h3>
+                <ul class="clean">
+                    <li><span class="mono">d_pad</span> <span class="mono">[Mx, My, Mz, L, ncoil]</span>, natural (FFT) order</li>
+                    <li><span class="mono">phi2_toep</span> <span class="mono">[Mx, My, Mz, (L²+L)/2]</span>, centered order; masked: <span class="mono">[num_masked, (L²+L)/2]</span></li>
+                    <li>Neighboring threads on neighboring locations read <b>neighboring addresses</b> → <b>coalesced</b> loads.</li>
+                    <li>Natural → centered with <span class="mono">mr_nat2cent</span>; masked via the <span class="mono">int32</span> map <span class="mono">d_inv</span> (−1 outside the mask).</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+    <div class="folio">09</div>
+</section>
+
+<!-- ============ 10. WHICH KERNEL RUNS ============ -->
+<section class="slide" aria-label="Dispatch">
+    <div class="chrome"><span>Part 2 · Computation</span><span>Dispatch</span></div>
+    <div class="body">
+        <h2><span class="mono" style="font-size:0.8em">mr_bd_lookup(L)</span> picks the family once per plan</h2>
+        <div style="margin-top:70px;position:relative;width:1720px;height:150px">
+            <div style="position:absolute;left:0;top:0;width:300px;height:110px;background:var(--reg);border:2px solid var(--ink);color:#fff;display:flex;align-items:center;justify-content:center;font-size:30px">specialized</div>
+            <div style="position:absolute;left:300px;top:0;width:1150px;height:110px;background:var(--smem);border:2px solid var(--ink);border-left:none;color:#fff;display:flex;align-items:center;justify-content:center;font-size:30px">tiled</div>
+            <div style="position:absolute;left:1450px;top:0;width:270px;height:110px;background:var(--paper-2);border:2px solid var(--ink);border-left:none;display:flex;align-items:center;justify-content:center;font-size:30px">generic</div>
+            <div class="mono" style="position:absolute;left:0;top:124px;background:none">L = 1</div>
+            <div class="mono" style="position:absolute;left:262px;top:124px;background:none">16 | 17</div>
+            <div class="mono" style="position:absolute;left:1420px;top:124px;background:none">512</div>
+        </div>
+        <div class="row" style="margin-top:50px">
+            <div class="col">
+                <ul class="clean">
+                    <li class="step"><b>1 ≤ L ≤ 16</b> (<span class="mono">MR_BD_MAX_L</span>): <span class="mono">mr_k_bd_dense_t&lt;L, PAIR&gt;</span>, coil pairs for every rank.</li>
+                    <li class="step"><b>17 ≤ L ≤ 512</b> (<span class="mono">MR_BDT_MAX_L</span>): <span class="mono">mr_k_bdt&lt;NC, OPT, MASKED&gt;</span>.</li>
+                    <li class="step"><b>Generic</b> above 512, for masks over 2<sup>31</sup> locations, or with <span class="mono">MR_AHA_CUDA_GENERIC_BD=1</span>.</li>
+                </ul>
+            </div>
+            <div class="col card step">
+                <p><b>Why 16?</b> The MRAHA-15 sweep (<i>L</i> = 1…32, five GPUs, masked and unmasked): tiled wins from <i>L</i> = 9–11 on TITAN RTX, RTX 5090 and L40S, from 17–18 on A100 and H100, everywhere above 17 (1.7–2.7× at <i>L</i> = 30). 16 is within 18 % of the best on all of them.</p>
+            </div>
+        </div>
+    </div>
+    <div class="src">one contract: in place · whole coil group per launch · masked via d_inv · optional location range</div>
+    <div class="folio">10</div>
+</section>
+
+<!-- ============ 11. DIVIDER: SPECIALIZED ============ -->
+<section class="slide divider" aria-label="Part 3">
+    <div class="chrome"><span>Part 3</span><span>src/cuda/mr_kernels_bd.cu</span></div>
+    <div class="body" style="top:220px">
+        <div class="num" style="color:var(--reg)">3</div>
+        <h2>Kernels specialized on <i>L</i></h2>
+        <p><span class="mono" style="background:rgba(255,255,255,0.1);color:#f3efe6">mr_k_bd_dense_t&lt;L, PAIR&gt;</span>, its masked twin, and the triangle walk <span class="mono" style="background:rgba(255,255,255,0.1);color:#f3efe6">mr_block_apply&lt;L, NC&gt;</span>.</p>
+    </div>
+    <div class="folio">11</div>
+</section>
+
+<!-- ============ 12. SPECIALIZED STEPS 1-2 ============ -->
+<section class="slide" aria-label="Specialized steps 1 and 2">
+    <div class="chrome"><span>Part 3 · Specialized</span><span>Steps 0–2</span></div>
+    <div class="body">
+        <h2>One thread per grid point, vectors in <span class="c-reg">registers</span></h2>
+        <div class="row" style="margin-top:24px">
+            <div class="col">
+                <div class="step"><div class="kicker" style="color:var(--reg)">Step 0 · compile time</div>
+                <p><span class="mono">MR_BD_CASE(1)</span> … <span class="mono">MR_BD_CASE(16)</span> instantiate 32 kernels. With <i>L</i> a constant, every loop unrolls and every array index is a constant, so <span class="mono">v[NC][L]</span> and <span class="mono">y[NC][L]</span> become plain registers.</p></div>
+                <div class="step" style="margin-top:26px"><div class="kicker" style="color:var(--reg)">Step 1 · find the block</div>
+                <p>Thread <span class="mono">tid</span> → location <span class="mono">loc</span> → centered index <span class="mono">pc</span> via <span class="mono">mr_nat2cent</span>. Component <i>t</i> is at <span class="mono">base[t * pad_size]</span>. Masked: <span class="mono">m = d_inv[loc]</span>; outside the mask, write zeros and return.</p></div>
+                <div class="step" style="margin-top:26px"><div class="kicker" style="color:var(--reg)">Step 2 · load a coil pair</div>
+                <p><span class="mono">v[0][l] = g[padn*l]</span>, <span class="mono">v[1][l] = g[slot + padn*l]</span>. For a fixed rank, neighboring threads read neighboring addresses.</p></div>
+            </div>
+            <div class="col" style="flex:0 0 820px">
+                <svg id="svgSpec" viewBox="0 0 820 620" width="820" height="620" aria-label="threads mapped to locations, coil pair in registers"></svg>
+            </div>
+        </div>
+    </div>
+    <div class="src">256 threads per block (MR_BD_THREADS), no shared memory</div>
+    <div class="folio">12</div>
+</section>
+
+<!-- ============ 13. TRIANGLE WALK ============ -->
+<section class="slide" aria-label="Triangle walk" data-walk="1">
+    <div class="chrome"><span>Part 3 · Specialized</span><span>Step 3 · the triangle walk</span></div>
+    <div class="body">
+        <h2>Each load feeds <em>two</em> outputs</h2>
+        <p style="font-family:var(--font-mono);font-size:26px;color:var(--ink);margin-bottom:26px">a = A<sub>rc</sub> ;  y<sub>c</sub> += a·v<sub>r</sub> ;  if r ≠ c:  y<sub>r</sub> += conj(a)·v<sub>c</sub>     <span style="color:var(--ink-3)">// MR_BD_ELEMENT(r, c), per coil</span></p>
+        <div class="row">
+            <div class="col" style="flex:0 0 420px">
+                <div class="tri" id="walkTri" style="grid-template-columns:50px repeat(3,84px)">
+                    <span></span><span class="lab">c=0</span><span class="lab">c=1</span><span class="lab">c=2</span>
+                    <span class="lab">r=0</span><span class="cell" data-t="0">t0</span><span class="cell" data-t="1">t1</span><span class="cell" data-t="3">t3</span>
+                    <span class="lab">r=1</span><span class="cell mirror">·</span><span class="cell" data-t="2">t2</span><span class="cell" data-t="4">t4</span>
+                    <span class="lab">r=2</span><span class="cell mirror">·</span><span class="cell mirror">·</span><span class="cell" data-t="5">t5</span>
+                </div>
+                <p class="small" style="margin-top:24px"><i>L</i> = 3, upper, one coil. Press → to load the next element.</p>
+                <div class="card" style="margin-top:24px"><p><b>6 loads</b> instead of the generic kernel's <b>9</b>. With a coil pair, each load feeds <b>4</b> updates.</p></div>
+            </div>
+            <div class="col">
+                <table class="walk" id="walkTable">
+                    <tr><th>load</th><th>element</th><th>y<sub>0</sub> +=</th><th>y<sub>1</sub> +=</th><th>y<sub>2</sub> +=</th></tr>
+                    <tr class="step" data-t="0"><td>t0</td><td>(0,0)</td><td class="ref">A00·v0</td><td></td><td></td></tr>
+                    <tr class="step" data-t="1"><td>t1</td><td>(0,1)</td><td class="mir">conj(A01)·v1</td><td class="ref">A01·v0</td><td></td></tr>
+                    <tr class="step" data-t="2"><td>t2</td><td>(1,1)</td><td></td><td class="ref">A11·v1</td><td></td></tr>
+                    <tr class="step" data-t="3"><td>t3</td><td>(0,2)</td><td class="mir">conj(A02)·v2</td><td></td><td class="ref">A02·v0</td></tr>
+                    <tr class="step" data-t="4"><td>t4</td><td>(1,2)</td><td></td><td class="mir">conj(A12)·v2</td><td class="ref">A12·v1</td></tr>
+                    <tr class="step" data-t="5"><td>t5</td><td>(2,2)</td><td></td><td></td><td class="ref">A22·v2</td></tr>
+                </table>
+                <p class="small" style="margin-top:22px"><span class="c-reg">■</span> stored element  <span class="c-l2">■</span> its mirror, by Hermitian symmetry. <span class="mono">r != c</span> folds away at compile time; <span class="mono">dims.tri_upper</span> picks the walk and never diverges.</p>
+            </div>
+        </div>
+    </div>
+    <div class="folio">13</div>
+</section>
+
+<!-- ============ 14. REGISTER PRESSURE ============ -->
+<section class="slide" aria-label="Register pressure">
+    <div class="chrome"><span>Part 3 · Specialized</span><span>Staying in registers</span></div>
+    <div class="body">
+        <h2>A one-line fence keeps the walk out of slow memory</h2>
+        <div class="row" style="margin-top:30px">
+            <div class="col">
+                <p class="lead">Unrolled, the walk is a straight line of (<i>L</i>²+<i>L</i>)/2 loads. Left alone, the compiler issues loads far ahead of their use, runs out of registers and <b>spills</b> from <i>L</i> = 11 on (sm_75).</p>
+                <pre class="card step" style="font-family:var(--font-mono);font-size:24px;line-height:1.5;margin-top:30px;white-space:pre">for (int c = 0; c &lt; L; ++c) {          // unrolled
+    <span style="color:var(--dram)">asm volatile("" ::: "memory");</span>  // fence
+    for (int r = 0; r &lt;= c; ++r)        // unrolled
+        MR_BD_ELEMENT(r, c);
+}</pre>
+                <p class="step" style="margin-top:24px">Loads cannot cross a fence, so at most one column (≤ <i>L</i> loads) is in flight. Result with <span class="mono">-Xptxas -v</span>: no spills for coil pairs up to <i>L</i> = 16 on sm_75 and sm_90 (one exception: <i>L</i> = 14 dense on sm_75, 84 bytes).</p>
+            </div>
+            <div class="col" style="flex:0 0 700px">
+                <svg id="svgFence" viewBox="0 0 700 600" width="700" height="600" aria-label="loads grouped by column between fences"></svg>
+            </div>
+        </div>
+    </div>
+    <div class="src">two coils' inputs + outputs = 8L 32-bit registers → pairs stop at MR_BD_PAIR_MAX_L = 16</div>
+    <div class="folio">14</div>
+</section>
+
+<!-- ============ 15. WRITE BACK + COIL PAIRS ============ -->
+<section class="slide" aria-label="Specialized step 4">
+    <div class="chrome"><span>Part 3 · Specialized</span><span>Step 4 · coil pairs</span></div>
+    <div class="body">
+        <h2>Write back in place, then the next pair hits <span class="c-l2">L2</span></h2>
+        <div class="flow" style="margin-top:50px;flex-wrap:wrap;row-gap:30px">
+            <div class="box step" style="background:var(--reg-soft)">coils 0, 1<br><span class="small">load card from <b class="c-dram">DRAM</b></span></div><span class="arr step">→</span>
+            <div class="box step" style="background:var(--reg-soft)">coils 2, 3<br><span class="small">same card, from <b class="c-l2">L2</b></span></div><span class="arr step">→</span>
+            <div class="box step" style="background:var(--paper-2)">odd coil out<br><span class="small"><span class="mono">NC = 1</span> walk</span></div>
+        </div>
+        <div class="row" style="margin-top:56px">
+            <div class="col card step"><p><b>In place is safe.</b> The thread stores <span class="mono">y</span> over <span class="mono">v</span>. No other thread touches this location.</p></div>
+            <div class="col card step"><p><b>Once per group.</b> A coil group (default 4, <span class="mono">MR_AHA_CUDA_COIL_GROUP</span>) is one launch, so <span class="mono">phi2_toep</span> comes from DRAM about once per group, not once per coil.</p></div>
+            <div class="col card step"><p><b>Measured.</b> TITAN RTX, stack problem: groups of 2 took the stage from <b>408 → 243 ms</b>, about 570 of 672 GB/s peak.</p></div>
+        </div>
+    </div>
+    <div class="folio">15</div>
+</section>
+
+<!-- ============ 16. DIVIDER: TILED ============ -->
+<section class="slide divider" aria-label="Part 4">
+    <div class="chrome"><span>Part 4</span><span>src/cuda/mr_kernels_bdt.cu</span></div>
+    <div class="body" style="top:220px">
+        <div class="num" style="color:var(--smem)">4</div>
+        <h2>The tiled kernel</h2>
+        <p><span class="mono" style="background:rgba(255,255,255,0.1);color:#f3efe6">mr_k_bdt&lt;NC, OPT, MASKED&gt;</span>, for ranks whose vectors no longer fit in registers.</p>
+    </div>
+    <div class="folio">16</div>
+</section>
+
+<!-- ============ 17. BLOCK GEOMETRY ============ -->
+<section class="slide" aria-label="Tiled geometry">
+    <div class="chrome"><span>Part 4 · Tiled</span><span>Who does what</span></div>
+    <div class="body">
+        <h2>256 threads = <i>G</i> output groups × <i>P</i> locations</h2>
+        <div class="row" style="margin-top:24px">
+            <div class="col" style="flex:0 0 860px">
+                <div style="display:flex;gap:18px">
+                    <div style="font-family:var(--font-mono);font-size:20px;color:var(--ink-3);writing-mode:vertical-rl;transform:rotate(180deg);text-align:center">g = threadIdx.x / P  (0…15)</div>
+                    <div>
+                        <div class="tgrid" id="tgrid"></div>
+                        <div style="font-family:var(--font-mono);font-size:20px;color:var(--ink-3);margin-top:10px;text-align:center">p = threadIdx.x % P  (0…15)</div>
+                    </div>
+                </div>
+            </div>
+            <div class="col">
+                <table class="t" style="font-size:24px">
+                    <tr><th>Symbol</th><th>Value</th></tr>
+                    <tr><td>T</td><td>256 threads (<span class="mono">MR_BDT_THREADS</span>)</td></tr>
+                    <tr><td>P</td><td>16 locations per tile; 8 when L &gt; 256</td></tr>
+                    <tr><td>G = T/P</td><td>16 output groups</td></tr>
+                    <tr><td>OPT</td><td>⌈L/G⌉, rounded up to even</td></tr>
+                    <tr><td>NC</td><td>1, 2 or 4 coils per batch</td></tr>
+                </table>
+                <div class="card step" style="margin-top:26px">
+                    <p><b>Example, L = 72.</b> ⌈72/16⌉ = 5 → <span class="mono">OPT</span> = 6. The <span class="c-reg"><b>row g = 3</b></span> owns outputs <b>3, 19, 35, 51, 67</b>; the <span class="c-smem"><b>column p = 5</b></span> is one location. Their crossing is one thread.</p>
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="src">consecutive threads → consecutive locations → contiguous accesses</div>
+    <div class="folio">17</div>
+</section>
+
+<!-- ============ 18. SHARED MEMORY + STEPS 0-1 ============ -->
+<section class="slide" aria-label="Tiled steps 0 and 1">
+    <div class="chrome"><span>Part 4 · Tiled</span><span>Steps 0–1</span></div>
+    <div class="body">
+        <h2>Lay out the <span class="c-smem">shared counter</span></h2>
+        <div style="margin-top:34px;display:flex;height:96px;width:1720px;border:2px solid var(--ink)">
+            <div style="width:60px;background:var(--paper-2);display:flex;align-items:center;justify-content:center;font-family:var(--font-mono);font-size:19px">kidx</div>
+            <div style="width:640px;background:var(--smem-soft);border-left:2px solid var(--ink);display:flex;align-items:center;justify-content:center;font-family:var(--font-mono);font-size:24px">v[NC][L][P] · staged inputs</div>
+            <div style="flex:1;background:var(--smem);color:#fff;border-left:2px solid var(--ink);display:flex;align-items:center;justify-content:center;font-family:var(--font-mono);font-size:24px">tile[E][P] · current panel (the rest of the budget)</div>
+        </div>
+        <p class="small" style="margin-top:10px">Everything location-fastest. <i>L</i> = 72, <span class="mono">NC</span> = 4, <i>P</i> = 16: <span class="mono">kidx</span> + <span class="mono">v</span> = 36 992 bytes.</p>
+        <div class="row" style="margin-top:40px">
+            <div class="col card step">
+                <div class="kicker" style="color:var(--smem)">Step 0 · resolve the tile</div>
+                <p>The first <i>P</i> threads compute where each tile location's block lives: <span class="mono">d_inv[loc]</span> (masked) or the centered index (dense); −1 = no work. A <span class="mono">__syncthreads()</span> publishes <span class="mono">kidx</span>.</p>
+                <p style="margin-top:12px"><b>No thread returns early</b>: all must reach every barrier and help to stage.</p>
+            </div>
+            <div class="col card step">
+                <div class="kicker" style="color:var(--smem)">Step 1 · stage a coil batch</div>
+                <p>The whole block copies the inputs of its <i>P</i> locations and <span class="mono">NC</span> coils into <span class="mono">v</span>, with <span class="mono">idx = pp + P·(l + L·k)</span>. Missing coils and inactive locations become zeros, so the math needs no guards.</p>
+                <p style="margin-top:12px">Accumulators <span class="mono">y[NC][OPT]</span> = 0, <span class="c-reg"><b>in registers</b></span>.</p>
+            </div>
+        </div>
+    </div>
+    <div class="folio">18</div>
+</section>
+
+<!-- ============ 19. PANELS ============ -->
+<section class="slide" aria-label="Panels">
+    <div class="chrome"><span>Part 4 · Tiled</span><span>Step 2 · panels</span></div>
+    <div class="body">
+        <h2>The triangle arrives in <em>panels</em> of whole columns</h2>
+        <div class="row" style="margin-top:20px">
+            <div class="col" style="flex:0 0 760px">
+                <svg id="svgPanels" viewBox="0 0 700 700" width="700" height="700" aria-label="L=72 upper triangle split into five panels"></svg>
+            </div>
+            <div class="col">
+                <ul class="clean">
+                    <li class="step"><span class="mono">mr_bdt_panel</span> adds whole columns while they fit in <i>E</i> elements. Packing is column by column, so a panel is one <b>contiguous</b> range of offsets.</li>
+                    <li class="step"><span class="mono">mr_bdt_fetch</span> copies it for all <i>P</i> locations into <span class="mono">tile[e][p]</span>. Neighboring threads load neighboring locations: <b>coalesced</b>.</li>
+                    <li class="step">On sm_80+ the copies are <span class="mono">cp.async</span>: <span class="c-l2">L2</span> → <span class="c-smem">shared</span> without passing through registers, all in flight at once. Ordinary loads: <b>25–35 % slower</b> (H100 45 vs 34 ms).</li>
+                    <li class="step">Two barriers per panel: everyone done with the old one; the new one fully landed.</li>
+                </ul>
+                <p class="small step" style="margin-top:20px"><i>L</i> = 72 upper, <i>E</i> = 615 (two blocks per SM, 228 KB per SM): five panels, columns [0,34) [34,48) [48,59) [59,68) [68,72).</p>
+            </div>
+        </div>
+    </div>
+    <div class="folio">19</div>
+</section>
+
+<!-- ============ 20. CONTRIBUTIONS (a) (b) ============ -->
+<section class="slide" aria-label="Contributions">
+    <div class="chrome"><span>Part 4 · Tiled</span><span>Step 3 · accumulate</span></div>
+    <div class="body">
+        <h2>Output <i>o</i> collects a <span class="c-reg">column</span> and a <span class="c-l2">row</span></h2>
+        <div class="row" style="margin-top:26px">
+            <div class="col" style="flex:0 0 600px">
+                <div class="tri" id="abTri" style="grid-template-columns:50px repeat(4,84px)">
+                    <span></span><span class="lab">c=0</span><span class="lab">c=1</span><span class="lab">c=2</span><span class="lab">c=3</span>
+                    <span class="lab">r=0</span><span class="cell">A00</span><span class="cell hl" id="ab01">A01</span><span class="cell">A02</span><span class="cell">A03</span>
+                    <span class="lab">r=1</span><span class="cell mirror">·</span><span class="cell hl" id="ab11">A11</span><span class="cell hl" id="ab12">A12</span><span class="cell hl" id="ab13">A13</span>
+                    <span class="lab">r=2</span><span class="cell mirror">·</span><span class="cell mirror">·</span><span class="cell">A22</span><span class="cell">A23</span>
+                    <span class="lab">r=3</span><span class="cell mirror">·</span><span class="cell mirror">·</span><span class="cell mirror">·</span><span class="cell">A33</span>
+                </div>
+                <p class="small" style="margin-top:20px"><i>L</i> = 4, upper, output <i>o</i> = 1. Panel 1 = columns 0–1, panel 2 = columns 2–3.</p>
+            </div>
+            <div class="col">
+                <div class="card step" data-hl="a" style="border-color:var(--reg)">
+                    <h3 class="c-reg">(a) Stored column o, if it is in the panel</h3>
+                    <p>A<sub>ro</sub>·v<sub>r</sub> for its stored rows. Here, from panel 1: <b>A01·v0 + A11·v1</b>. Contiguous in <span class="mono">tile</span>.</p>
+                </div>
+                <div class="card step" data-hl="b" style="border-color:var(--l2);margin-top:24px">
+                    <h3 class="c-l2">(b) Row o of the panel's other columns</h3>
+                    <p>conj(A<sub>oc</sub>)·v<sub>c</sub> for columns that store row <i>o</i> (upper: c &gt; o). Here, from panel 2: <b>conj(A12)·v2 + conj(A13)·v3</b>. Step along the row: <span class="mono">c + 1</span> (upper) or <span class="mono">L − c − 1</span> (lower).</p>
+                </div>
+                <p class="step" style="margin-top:24px">Over all panels every A<sub>ro</sub> is used exactly once. Each stored element comes from DRAM <b>once per coil batch</b> and is read from shared memory by at most <b>two</b> threads.</p>
+            </div>
+        </div>
+    </div>
+    <div class="folio">20</div>
+</section>
+
+<!-- ============ 21. WRITE BACK + LOOP ============ -->
+<section class="slide" aria-label="Tiled loop">
+    <div class="chrome"><span>Part 4 · Tiled</span><span>Step 4 and the loops</span></div>
+    <div class="body">
+        <h2>One block, start to finish</h2>
+        <div style="margin-top:40px;display:grid;grid-template-columns:repeat(5,1fr);gap:22px;align-items:stretch">
+            <div class="card step" style="background:var(--paper-2)"><div class="kicker">0</div><p><b>kidx</b>: where each location's block lives</p></div>
+            <div class="card step" style="background:var(--smem-soft)"><div class="kicker">1 · per batch</div><p><b>Stage</b> <span class="mono">NC</span> coils' inputs into <span class="mono">v</span></p></div>
+            <div class="card step" style="background:var(--smem)"><div class="kicker" style="color:#fff">2 · per panel</div><p style="color:#fff"><b style="color:#fff">Fetch</b> a panel into <span class="mono">tile</span></p></div>
+            <div class="card step" style="background:var(--reg-soft)"><div class="kicker">3 · per panel</div><p><b>Accumulate</b> (a) + (b) into <span class="mono">y</span></p></div>
+            <div class="card step" style="background:var(--reg);"><div class="kicker" style="color:#fff">4 · per batch</div><p style="color:#fff"><b style="color:#fff">Write</b> <span class="mono" style="color:#fff;background:rgba(255,255,255,0.15)">y</span> back in place</p></div>
+        </div>
+        <svg viewBox="0 0 1728 120" width="1728" height="120" style="margin-top:6px" aria-hidden="true">
+            <path d="M 1035 10 C 1035 80, 1000 95, 870 95 L 760 95 C 700 95, 700 60, 700 10" fill="none" stroke="var(--smem)" stroke-width="3" marker-end="url(#ah1)"/>
+            <text x="800" y="85" font-family="JetBrains Mono" font-size="20" fill="var(--smem)">next panel</text>
+            <path d="M 1560 10 C 1560 110, 1500 115, 1100 115 L 500 115 C 380 115, 360 70, 360 10" fill="none" stroke="var(--ink-3)" stroke-width="3" marker-end="url(#ah2)"/>
+            <text x="1200" y="108" font-family="JetBrains Mono" font-size="20" fill="var(--ink-3)">next coil batch</text>
+            <defs>
+                <marker id="ah1" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--smem)"/></marker>
+                <marker id="ah2" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--ink-3)"/></marker>
+            </defs>
+        </svg>
+        <div class="row" style="margin-top:20px">
+            <div class="col card step"><p><b>Write back from registers, no barrier.</b> Inputs were consumed from shared memory, and each (location, output, coil) has one writer. Outside the mask: zero.</p></div>
+            <div class="col card step"><p><b>The whole triangle streams once per coil batch.</b> That is why a larger <span class="mono">NC</span> cuts DRAM traffic: H100, <span class="mono">2d72</span> masked, <b>34 ms</b> with 4 coils vs <b>49 ms</b> with 2.</p></div>
+        </div>
+    </div>
+    <div class="folio">21</div>
+</section>
+
+<!-- ============ 22. MR_BDT_PICK ============ -->
+<section class="slide" aria-label="Launch configuration">
+    <div class="chrome"><span>Part 4 · Tiled</span><span>mr_bdt_pick</span></div>
+    <div class="body">
+        <h2>The launch is configured for each GPU, at every launch</h2>
+        <table class="t" style="margin-top:30px">
+            <tr><th style="width:18%">Choice</th><th style="width:47%">Rule (in order)</th><th>Why</th></tr>
+            <tr class="step"><td>P</td><td>16 (or <span class="mono">_BDT_P</span> = 8, 32), halved while a thread would need &gt; 16 outputs</td><td>16 measured best; 8 lets L reach 512</td></tr>
+            <tr class="step"><td>OPT</td><td>⌈L / G⌉, rounded up to even</td><td>instances exist for even OPT 2…16</td></tr>
+            <tr class="step"><td>NC</td><td>smallest of 1, 2, 4 covering the group; halved only if nothing fits</td><td>each panel serves NC coils</td></tr>
+            <tr class="step"><td>Blocks per SM</td><td>2 if registers and shared memory allow a panel ≥ 2L (or the whole triangle); else 1</td><td>H100 34 vs 43 ms; L40S: two blocks = small panel, 89 vs 86 ms</td></tr>
+            <tr class="step"><td>E</td><td>what the shared-memory budget leaves, capped at the triangle</td><td>fewer, larger panels</td></tr>
+        </table>
+        <p class="step" style="margin-top:28px">Then <span class="mono">mr_bdt_select</span> picks one of <b>48</b> instances (NC ∈ {1,2,4} × OPT ∈ {2,…,16} × dense/masked). <span class="mono">NC</span> and <span class="mono">OPT</span> must be template parameters so <span class="mono">y[NC][OPT]</span> stays in registers.</p>
+    </div>
+    <div class="src">budget per block = SM shared memory / blocks − 1 KB driver reserve, capped by the opt-in limit</div>
+    <div class="folio">22</div>
+</section>
+
+<!-- ============ 23. RESULTS ============ -->
+<section class="slide" aria-label="Results">
+    <div class="chrome"><span>Results</span><span>2d72: 320² image, L = 72, 12 coils</span></div>
+    <div class="body">
+        <h2>Generic → tiled, one whole <span class="mono" style="font-size:0.8em">A<sup>H</sup>A</span></h2>
+        <div id="results" style="margin-top:40px"></div>
+        <p class="step" style="margin-top:20px">On the H100 the masked block-diagonal stage drops from about <b>150 ms to 22 ms</b> and is no longer limited by DRAM bandwidth. Each FFT then takes 4.1 ms.</p>
+    </div>
+    <div class="src">source/background/performance.md §2.3 · file comment of mr_kernels_bdt.cu</div>
+    <div class="folio">23</div>
+</section>
+
+<!-- ============ 24. SIDE BY SIDE ============ -->
+<section class="slide" aria-label="Side by side">
+    <div class="chrome"><span>Summary</span><span>Side by side</span></div>
+    <div class="body">
+        <h2>Same rules, different places to keep things</h2>
+        <table class="t" style="margin-top:24px;font-size:24px">
+            <tr><th></th><th class="c-reg">Specialized on L</th><th class="c-smem">Tiled</th></tr>
+            <tr><td>Ranks</td><td>1 … 16</td><td>17 … 512</td></tr>
+            <tr><td>Threads per location</td><td>1</td><td>G (16, or 32 when L &gt; 256)</td></tr>
+            <tr><td>Input vectors</td><td>registers <span class="mono">v[NC][L]</span></td><td>shared memory <span class="mono">v[NC][L][P]</span></td></tr>
+            <tr><td>Accumulators</td><td>registers <span class="mono">y[NC][L]</span></td><td>registers <span class="mono">y[NC][OPT]</span></td></tr>
+            <tr><td>Matrix elements</td><td>one by one into registers</td><td>panel by panel into shared memory</td></tr>
+            <tr><td>Coils per triangle walk</td><td>2</td><td>up to 4</td></tr>
+            <tr><td>Barriers</td><td>none</td><td>2 per panel, 1 per batch, 1 after kidx</td></tr>
+            <tr><td>Runs out of</td><td>registers (8L for two coils)</td><td>shared memory per block</td></tr>
+        </table>
+    </div>
+    <div class="folio">24</div>
+</section>
+
+<!-- ============ 25. CLOSING ============ -->
+<section class="slide" aria-label="Verification and takeaways">
+    <div class="chrome"><span>Wrap-up</span><span>Verification and knobs</span></div>
+    <div class="body">
+        <h2>Checked against the generic kernels, tunable without rebuilding</h2>
+        <div class="row" style="margin-top:30px">
+            <div class="col card">
+                <h3><span class="mono">tests/check_bd_kernels.py</span></h3>
+                <ul class="clean small" style="margin-top:12px">
+                    <li>Relative 2-norm difference &lt; 10<sup>−5</sup> vs generic, one coil at a time</li>
+                    <li>Many ranks, tiled up to L = 130 with 32 and 16 locations per tile</li>
+                    <li>Upper and lower triangles, masked and unmasked</li>
+                    <li>5 coils in groups of 1, 2, 4; coil batches of 1, 2, 4</li>
+                </ul>
+                <h3 style="margin-top:22px">Metal backend</h3>
+                <p class="small">Same two families: specialized for L ≤ 5, tiled above. No <span class="mono">cp.async</span>, so four ordinary loads in flight per thread; 32 KB threadgroup memory (L = 72: NC 4, P 8, panel 220).</p>
+            </div>
+            <div class="col">
+                <table class="t" style="font-size:22px">
+                    <tr><th>Variable</th><th>Effect</th></tr>
+                    <tr><td class="mono" style="font-size:19px">MR_AHA_CUDA_GENERIC_BD=1</td><td>generic for every L</td></tr>
+                    <tr><td class="mono" style="font-size:19px">MR_AHA_CUDA_TILED_BD=1</td><td>tiled for every L ≤ 512</td></tr>
+                    <tr><td class="mono" style="font-size:19px">MR_AHA_CUDA_COIL_GROUP=n</td><td>coil group size (default 4)</td></tr>
+                    <tr><td class="mono" style="font-size:19px">MR_AHA_CUDA_BD_THREADS=n</td><td>specialized: threads per block</td></tr>
+                    <tr><td class="mono" style="font-size:19px">MR_AHA_CUDA_BDT_NC / _P / _BLOCKS</td><td>tiled: batch, tile, blocks per SM</td></tr>
+                    <tr><td class="mono" style="font-size:19px">MR_AHA_CUDA_PROFILE=1</td><td>time of each stage</td></tr>
+                </table>
+            </div>
+        </div>
+        <p class="lead" style="margin-top:34px">Takeaway: the stage is about <b>bytes</b>, not arithmetic. Read every stored element once, keep the vectors close, and let every read serve several coils.</p>
+    </div>
+    <div class="src">full report: block-diagonal-kernels.md</div>
+    <div class="folio">25</div>
+</section>
+
+</main>
+</div>
+<div class="deck-controls"><span class="counter" id="counter">1 / 25</span></div>
+
+<script>
+/* ===========================================
+   DIAGRAMS DRAWN AT LOAD
+   SVG helpers and the per-slide illustrations.
+   =========================================== */
+const NS = 'http://www.w3.org/2000/svg';
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+function el(svg, tag, attrs, text) {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (text !== undefined) e.textContent = text;
+    svg.appendChild(e);
+    return e;
+}
+
+/* Slide 12: threads → locations, and a coil pair in registers */
+(function drawSpec() {
+    const s = document.getElementById('svgSpec');
+    const ink = css('--ink'), reg = css('--reg'), dram = css('--dram');
+    el(s, 'text', {x: 0, y: 26, 'font-family': 'JetBrains Mono', 'font-size': 20, fill: css('--ink-3')}, 'threads (one per location)');
+    for (let i = 0; i < 8; i++) {
+        el(s, 'rect', {x: 10 + i * 96, y: 40, width: 80, height: 50, fill: i === 3 ? reg : '#fff', stroke: ink, 'stroke-width': 2});
+        el(s, 'text', {x: 50 + i * 96, y: 72, 'text-anchor': 'middle', 'font-family': 'JetBrains Mono', 'font-size': 20, fill: i === 3 ? '#fff' : ink}, 't' + i);
+        el(s, 'line', {x1: 50 + i * 96, y1: 92, x2: 50 + i * 96, y2: 140, stroke: css('--ink-3'), 'stroke-width': 2});
+    }
+    el(s, 'text', {x: 0, y: 170, 'font-family': 'JetBrains Mono', 'font-size': 20, fill: css('--ink-3')}, 'd_pad, coil s: rank l = 0 … L−1 (rows), locations (columns)');
+    for (let l = 0; l < 4; l++) for (let i = 0; i < 8; i++)
+        el(s, 'rect', {x: 10 + i * 96, y: 184 + l * 40, width: 80, height: 32, fill: i === 3 ? css('--reg-soft') : '#fff', stroke: ink, 'stroke-width': 1.5});
+    el(s, 'text', {x: 0, y: 370, 'font-family': 'JetBrains Mono', 'font-size': 20, fill: css('--ink-3')}, 'thread t3 registers');
+    const lab = ['v[0][·] coil s', 'v[1][·] coil s+1', 'y[0][·]', 'y[1][·]'];
+    for (let k = 0; k < 4; k++) {
+        el(s, 'text', {x: 10, y: 412 + k * 50, 'font-family': 'JetBrains Mono', 'font-size': 19, fill: ink}, lab[k]);
+        for (let l = 0; l < 8; l++)
+            el(s, 'rect', {x: 240 + l * 64, y: 390 + k * 50, width: 54, height: 34, fill: k < 2 ? reg : css('--reg-soft'), stroke: ink, 'stroke-width': 1.5});
+    }
+    el(s, 'text', {x: 240, y: 612, 'font-family': 'JetBrains Mono', 'font-size': 19, fill: dram}, '+ phi2_toep[pc + t·pad_size], t = 0 … (L²+L)/2 − 1');
+})();
+
+/* Slide 14: loads grouped into columns, separated by fences */
+(function drawFence() {
+    const s = document.getElementById('svgFence');
+    const L = 8, ink = css('--ink');
+    let y = 20;
+    for (let c = 0; c < L; c++) {
+        el(s, 'line', {x1: 0, y1: y, x2: 700, y2: y, stroke: css('--dram'), 'stroke-width': 3, 'stroke-dasharray': '10 6'});
+        el(s, 'text', {x: 0, y: y + 34, 'font-family': 'JetBrains Mono', 'font-size': 19, fill: css('--ink-3')}, 'col ' + c);
+        for (let r = 0; r <= c; r++)
+            el(s, 'rect', {x: 90 + r * 74, y: y + 12, width: 62, height: 32, fill: c === 5 ? css('--reg') : css('--reg-soft'), stroke: ink, 'stroke-width': 1.5});
+        y += 64;
+    }
+    el(s, 'line', {x1: 0, y1: y, x2: 700, y2: y, stroke: css('--dram'), 'stroke-width': 3, 'stroke-dasharray': '10 6'});
+    el(s, 'text', {x: 90, y: y + 34, 'font-family': 'JetBrains Mono', 'font-size': 19, fill: css('--dram')}, '- - fence: loads may not cross');
+})();
+
+/* Slide 17: 16 × 16 thread grid; row g = 3 and column p = 5 highlighted */
+(function drawTgrid() {
+    const g = document.getElementById('tgrid');
+    for (let r = 0; r < 16; r++) for (let c = 0; c < 16; c++) {
+        const d = document.createElement('div');
+        if (r === 3) d.classList.add('row3');
+        if (c === 5) d.classList.add('col5');
+        g.appendChild(d);
+    }
+})();
+
+/* Slide 19: L = 72 upper triangle, five panels for E = 615 */
+(function drawPanels() {
+    const s = document.getElementById('svgPanels');
+    const L = 72, E = 615, cell = 8, x0 = 40, y0 = 30;
+    const cols = ['--dram', '--smem', '--l2', '--reg', '--ink-2'];
+    const panels = [];
+    for (let c = 0; c < L;) {          /* mr_bdt_panel, upper */
+        let n = 0, c0 = c;
+        while (c < L && n + (c + 1) <= E) { n += c + 1; c++; }
+        panels.push([c0, c, n]);
+    }
+    panels.forEach(([c0, c1, n], i) => {
+        const g = el(s, 'g', {class: 'panel-g', 'data-i': i});
+        for (let c = c0; c < c1; c++)
+            el(g, 'rect', {x: x0 + c * cell, y: y0, width: cell, height: (c + 1) * cell, fill: css(cols[i]), opacity: 0.85});
+        /* Panel number and element count, inside the top of the panel. */
+        el(g, 'text', {x: x0 + ((c0 + c1) / 2) * cell, y: y0 + 34, 'text-anchor': 'middle', 'font-family': 'JetBrains Mono', 'font-size': 20, 'font-weight': 600, fill: '#fff'}, i + 1);
+        el(g, 'text', {x: x0 + ((c0 + c1) / 2) * cell, y: y0 + 60, 'text-anchor': 'middle', 'font-family': 'JetBrains Mono', 'font-size': 15, fill: '#fff'}, n);
+    });
+    el(s, 'rect', {x: x0, y: y0, width: L * cell, height: L * cell, fill: 'none', stroke: css('--ink'), 'stroke-width': 2});
+    el(s, 'text', {x: x0, y: 20, 'font-family': 'JetBrains Mono', 'font-size': 18, fill: css('--ink-3')}, 'columns c = 0 … 71 →   (stored rows 0 … c)');
+    el(s, 'text', {x: x0, y: y0 + L * cell + 40, 'font-family': 'JetBrains Mono', 'font-size': 18, fill: css('--ink-3')}, 'panel number, stored elements per panel (≤ E = 615)');
+})();
+
+/* Slide 23: result bars, generic vs tiled */
+(function drawResults() {
+    const data = [['H100', 'unmasked', 335.3, 36.2], ['H100', 'masked', 165.5, 32.9],
+                  ['L40S', 'unmasked', 309.1, 90.0], ['L40S', 'masked', 287.8, 85.8],
+                  ['TITAN RTX', 'unmasked', 663.0, 223.7], ['TITAN RTX', 'masked', 574.6, 198.0]];
+    const host = document.getElementById('results');
+    const scale = 1100 / 663;
+    data.forEach(([gpu, m, a, b]) => {
+        const row = document.createElement('div');
+        row.className = 'step';
+        row.style.cssText = 'display:grid;grid-template-columns:300px 1fr 140px;align-items:center;margin-bottom:14px';
+        row.innerHTML = `<div style="font-size:25px"><b>${gpu}</b> <span style="color:var(--ink-3)">${m}</span></div>
+            <div><div class="bar" style="width:${a * scale}px;height:30px;background:var(--paper-2);font-size:18px">generic ${a} ms</div>
+                 <div class="bar" style="width:${Math.max(b * scale, 200)}px;height:30px;margin-top:4px;background:var(--smem);color:#fff;font-size:18px">tiled ${b} ms</div></div>
+            <div class="big" style="font-size:52px;text-align:right">${(a / b).toFixed(1)}×</div>`;
+        host.appendChild(row);
+    });
+})();
+
+/* ===========================================
+   SLIDE PRESENTATION CONTROLLER
+   Fixed-stage scaling, keyboard / wheel / touch navigation,
+   and step-by-step builds within a slide.
+   =========================================== */
+class SlidePresentation {
+    constructor() {
+        this.slides = Array.from(document.querySelectorAll('.slide'));
+        this.current = 0;
+        this.stage = document.getElementById('deckStage');
+        this.counter = document.getElementById('counter');
+        this.progress = document.getElementById('progress');
+        this.setupStageScale();
+        this.setupKeyboardNav();
+        this.setupTouchNav();
+        this.setupWheelNav();
+        const fromHash = parseInt(location.hash.slice(1), 10);
+        /* ?built opens the slide with every step shown (handy for screenshots). */
+        this.show(isNaN(fromHash) ? 0 : fromHash - 1, location.search.includes('built'));
+    }
+    setupStageScale() {
+        const scale = () => {
+            const f = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+            const x = (window.innerWidth - 1920 * f) / 2;
+            const y = (window.innerHeight - 1080 * f) / 2;
+            this.stage.style.transform = `translate(${x}px, ${y}px) scale(${f})`;
+        };
+        scale();
+        window.addEventListener('resize', scale);
+    }
+    steps(i) { return Array.from(this.slides[i].querySelectorAll('.step')); }
+    /* Advance: reveal the next hidden step, else go to the next slide. */
+    next() {
+        const hidden = this.steps(this.current).filter(s => !s.classList.contains('shown'));
+        if (hidden.length) { hidden[0].classList.add('shown'); this.onStep(hidden[0]); return; }
+        this.show(this.current + 1);
+    }
+    /* Back: hide the last shown step, else go to the previous slide fully built. */
+    prev() {
+        const shown = this.steps(this.current).filter(s => s.classList.contains('shown'));
+        if (shown.length) { shown[shown.length - 1].classList.remove('shown'); this.syncHighlights(); return; }
+        this.show(this.current - 1, true);
+    }
+    show(i, built = false) {
+        i = Math.max(0, Math.min(i, this.slides.length - 1));
+        this.current = i;
+        this.slides.forEach((s, k) => { s.classList.toggle('active', k === i); s.classList.toggle('visible', k === i); });
+        this.steps(i).forEach(s => s.classList.toggle('shown', built));
+        this.syncHighlights();
+        this.counter.textContent = `${i + 1} / ${this.slides.length}`;
+        this.progress.style.width = `${((i + 1) / this.slides.length) * 100}%`;
+        history.replaceState(null, '', '#' + (i + 1));
+    }
+    onStep() { this.syncHighlights(); }
+    /* Diagram highlights that follow the steps of the current slide. */
+    syncHighlights() {
+        const slide = this.slides[this.current];
+        /* Triangle walk: last shown row is "on", earlier ones "done". */
+        const tri = slide.querySelector('#walkTri');
+        if (tri) {
+            const rows = Array.from(slide.querySelectorAll('#walkTable tr.step.shown'));
+            const last = rows.length ? rows[rows.length - 1].dataset.t : null;
+            const done = new Set(rows.map(r => r.dataset.t));
+            tri.querySelectorAll('.cell[data-t]').forEach(c => {
+                c.classList.toggle('on', c.dataset.t === last);
+                c.classList.toggle('done', done.has(c.dataset.t) && c.dataset.t !== last);
+            });
+        }
+        /* Contributions (a) / (b): color the cells each card uses. */
+        if (slide.querySelector('#abTri')) {
+            const a = slide.querySelector('[data-hl="a"]').classList.contains('shown');
+            const b = slide.querySelector('[data-hl="b"]').classList.contains('shown');
+            const paint = (id, on, col) => { const c = document.getElementById(id); c.style.background = on ? col : ''; c.style.color = on ? '#fff' : ''; };
+            paint('ab01', a, css('--reg')); paint('ab11', a, css('--reg'));
+            paint('ab12', b, css('--l2')); paint('ab13', b, css('--l2'));
+        }
+    }
+    setupKeyboardNav() {
+        document.addEventListener('keydown', e => {
+            if (e.target.getAttribute && e.target.getAttribute('contenteditable') === 'true') return;
+            if (['ArrowRight', 'ArrowDown', ' ', 'PageDown', 'Enter'].includes(e.key)) { e.preventDefault(); this.next(); }
+            else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(e.key)) { e.preventDefault(); this.prev(); }
+            else if (e.key === 'Home') this.show(0);
+            else if (e.key === 'End') this.show(this.slides.length - 1, true);
+        });
+    }
+    setupTouchNav() {
+        let x0 = null;
+        document.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; }, {passive: true});
+        document.addEventListener('touchend', e => {
+            if (x0 === null) return;
+            const dx = e.changedTouches[0].clientX - x0;
+            if (Math.abs(dx) > 40) (dx < 0 ? this.next() : this.prev());
+            else this.next();
+            x0 = null;
+        });
+    }
+    setupWheelNav() {
+        let lock = false;
+        document.addEventListener('wheel', e => {
+            if (lock || Math.abs(e.deltaY) < 20) return;
+            lock = true; setTimeout(() => lock = false, 450);
+            e.deltaY > 0 ? this.next() : this.prev();
+        }, {passive: true});
+    }
+}
+const deck = new SlidePresentation();
+
+/* ===========================================
+   INLINE EDITING
+   Hover the top-left corner or press E; text edits are saved
+   to localStorage. Ctrl+S downloads the edited HTML.
+   =========================================== */
+const editor = {
+    isActive: false,
+    key: 'mraha-bd-slides-edits',
+    targets() { return document.querySelectorAll('.slide h1, .slide h2, .slide h3, .slide p, .slide li, .slide td'); },
+    toggleEditMode() {
+        this.isActive = !this.isActive;
+        this.targets().forEach((n, i) => { n.setAttribute('contenteditable', this.isActive ? 'true' : 'false'); n.dataset.eid = i; });
+        document.getElementById('editToggle').classList.toggle('active', this.isActive);
+        if (!this.isActive) this.save();
+    },
+    save() {
+        const out = {};
+        this.targets().forEach((n, i) => { out[i] = n.innerHTML; });
+        try { localStorage.setItem(this.key, JSON.stringify(out)); } catch (e) {}
+    },
+    load() {
+        let data = null;
+        try { data = JSON.parse(localStorage.getItem(this.key) || 'null'); } catch (e) {}
+        if (!data) return;
+        this.targets().forEach((n, i) => { if (data[i] !== undefined) n.innerHTML = data[i]; });
+    },
+    download() {
+        this.targets().forEach(n => n.removeAttribute('contenteditable'));
+        const blob = new Blob(['<!DOCTYPE html>\n' + document.documentElement.outerHTML], {type: 'text/html'});
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob); a.download = 'block-diagonal-kernels-slides.html'; a.click();
+        if (this.isActive) this.targets().forEach(n => n.setAttribute('contenteditable', 'true'));
+    }
+};
+editor.load();
+const editToggle = document.getElementById('editToggle');
+const hotzone = document.querySelector('.edit-hotzone');
+let hideTimeout = null;
+editToggle.addEventListener('click', () => editor.toggleEditMode());
+hotzone.addEventListener('click', () => editor.toggleEditMode());
+hotzone.addEventListener('mouseenter', () => { clearTimeout(hideTimeout); editToggle.classList.add('show'); });
+hotzone.addEventListener('mouseleave', () => { hideTimeout = setTimeout(() => { if (!editor.isActive) editToggle.classList.remove('show'); }, 400); });
+editToggle.addEventListener('mouseenter', () => clearTimeout(hideTimeout));
+editToggle.addEventListener('mouseleave', () => { hideTimeout = setTimeout(() => { if (!editor.isActive) editToggle.classList.remove('show'); }, 400); });
+document.addEventListener('keydown', e => {
+    const editing = e.target.getAttribute && e.target.getAttribute('contenteditable') === 'true';
+    if ((e.key === 'e' || e.key === 'E') && !editing && !e.ctrlKey && !e.metaKey) editor.toggleEditMode();
+    if ((e.ctrlKey || e.metaKey) && e.key === 's') { e.preventDefault(); editor.save(); editor.download(); }
+});
+document.addEventListener('input', () => editor.save());
+</script>
+</body>
+</html>
