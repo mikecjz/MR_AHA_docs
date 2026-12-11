@@ -61,6 +61,10 @@ evaluate the same operator:
   memory, and takes longer per application. It is the baseline the Toeplitz method is compared
   against.
 
+Repeated applications of one Toeplitz operator give bitwise-identical results, because the kernel
+is computed only once. Two operators built from the same inputs differ slightly, and the NUFFT method
+differs slightly on every application; see [Reproducibility](#reproducibility).
+
 By default the operator runs on the current GPU, at the same cost as the standalone operations
 below. `devices` makes it multi-GPU on one node, with the coils split over the GPUs; see
 [Multi-GPU](multi-gpu.md).
@@ -115,6 +119,10 @@ trajectory (`Phi_rt(:,idx) * Phi_rt(:,idx)'`, see
 2. type-1 cufinufft onto the upsampled grid;
 3. centered inverse FFT;
 4. optional mask gather.
+
+Two calls of `calc_toep` with the same inputs return kernels that differ at the single-precision
+rounding level (about $10^{-7}$ relative to the peak). Compute the kernel once and reuse it when you
+need bitwise-identical results; see [Reproducibility](#reproducibility).
 
 The packaged Toeplitz operator calls `calc_toep` internally. A multi-GPU operator spreads the $(L^2+L)/2$ independent triangular components over the
 GPUs; see [Multi-GPU](multi-gpu.md).
@@ -250,3 +258,69 @@ one type-2 and one type-1 transform, and every application then only spreads, tr
 interpolates. The one-shot functions repeat the set-up on every call, so inside an iterative
 reconstruction build the plan once and reuse it. The Toeplitz path needs no plan per application, because
 `calc_toep` uses the trajectory once and the result, `phi2_toep`, lives on a Cartesian grid.
+
+## Reproducibility
+
+The type-1 NUFFT is not bitwise reproducible. cufinufft spreads the non-uniform points onto the
+grid with atomic adds, so the order of the floating-point additions changes from run to run. Two
+runs with identical inputs therefore differ at the single-precision rounding level, about
+$2 \times 10^{-7}$ relative to the peak, well below the default tolerance `eps = 1e-6`. This holds
+for every cufinufft `gpu_method`, so choosing a method in `nufft_opts` does not remove it. In double
+precision the same differences are about $10^{-15}$.
+
+The type-1 NUFFT runs in different places for the two methods:
+
+| what you repeat | bitwise identical? |
+|---|---|
+| `aha_toeplitz` / `AhA_Toeplitz` with the same kernel `phi2_toep` | yes |
+| applying the same Toeplitz operator from `create_op` | yes, the kernel is computed once at creation |
+| `calc_toep` | no, every call evaluates a type-1 NUFFT |
+| `create_op` with `method = 'toeplitz'`, a new operator each time | no, every operator computes its own kernel |
+| applying an operator with `method = 'nufft'`, or `aha_nufft_plan` | no, every application evaluates a type-1 NUFFT |
+
+An iterative reconstruction such as CG amplifies these last-bit differences over its iterations, so
+two reconstructions of the same data can differ by more than $10^{-7}$. This is expected
+floating-point behavior, not an error in the operator.
+
+These results were measured on one GPU (a TITAN RTX).
+
+**Bitwise-identical results.** Compute the Toeplitz kernel once, save it if the results must be
+reproducible across sessions, and apply it with the standalone Toeplitz operation:
+
+::::{tab-set}
+
+:::{tab-item} Python
+:sync: python
+
+```python
+phi2_toep = mr_aha.calc_toep(cfg, phi2, traj)       # once; save it to reuse it later
+AhAx = mr_aha.aha_toeplitz(cfg, x, SEs, phi2_toep)  # bitwise identical on every call
+```
+
+:::
+
+:::{tab-item} MATLAB
+:sync: matlab
+
+```matlab
+phi2_toep = calc_toep(phi2, traj, config);          % once; save it to reuse it later
+AhAx = AhA_Toeplitz(x, SEs, phi2_toep, config);     % bitwise identical on every call
+```
+
+:::
+
+:::{tab-item} C/C++
+:sync: c
+
+```c
+mr_calc_toep(&cfg, d_phi2, d_traj, Ntrajs, Nkx, d_mask, d_phi2_toep);   /* once */
+mr_aha_toeplitz(&cfg, d_x, d_SEs, d_phi2_toep, d_mask, d_AhAx);         /* bitwise identical */
+```
+
+:::
+
+::::
+
+Within one session, keeping one operator from `create_op` and applying it repeatedly gives the
+same guarantee. The NUFFT method has no such workaround: a deterministic spreader would need changes
+inside cufinufft and would be slower.
