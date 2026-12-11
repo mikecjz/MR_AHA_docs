@@ -123,6 +123,11 @@ with mr_aha.aha_nufft_plan(cfg, traj, type1_opts={"gpu_method": 1},
     y_ref = ref.apply(x, SEs, phi2)    # or ref.execute(...); agrees with create_op(...)(x) to ~1e-6
 ```
 
+The plan runs on the CuPy device that is current when you create it (`ref.device`). Create and
+apply it inside the same `cupy.cuda.Device(k)` block, with all arrays on that device. See
+[`aha_nufft_plan`](../guide/operations.md#aha-nufft-plan-reference-without-toeplitz) in the
+Operations guide for the errors it raises otherwise.
+
 ## Low-level primitives
 
 `mr_aha.calc_toep(cfg, phi2, traj, mask)` computes the kernel on the current GPU, and

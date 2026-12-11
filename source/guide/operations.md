@@ -251,14 +251,30 @@ interpolates. The one-shot functions repeat the set-up on every call, so inside 
 reconstruction build the plan once and reuse it. The Toeplitz path needs no plan per application, because
 `calc_toep` uses the trajectory once and the result, `phi2_toep`, lives on a Cartesian grid.
 
-**Which GPU (MATLAB, CUDA).** A MATLAB plan is bound to the GPU that is MATLAB's current
-`gpuDevice` when the plan is created, and its read-only property `plan.device` holds that
-1-based `gpuDevice` index. cufinufft does not follow the current CUDA device: it switches to its
-`gpu_device_id` option, which defaults to device 0. The plan therefore always passes the CUDA
-ordinal of its own GPU (`gpuDevice().Index - 1`, also correct under `CUDA_VISIBLE_DEVICES`) as
-`gpu_device_id`. A `'gpu_device_id'` given as a name-value pair or in `type1_opts` /
-`type2_opts` is overridden, like `floatprec` and `modeord`. To run on another GPU, select it
-before you create the plan:
+**Which GPU (CUDA).** A plan is bound to the GPU that is current when it is created: MATLAB's
+`gpuDevice`, or CuPy's current device in Python. Its read-only property `plan.device` holds that
+GPU. cufinufft does not follow the current CUDA device: it switches to its `gpu_device_id`
+option, which defaults to device 0. The plan therefore always passes the CUDA ordinal of its own
+GPU as `gpu_device_id`, and this ordinal is also correct under `CUDA_VISIBLE_DEVICES`. A
+`gpu_device_id` given by the caller is overridden, like `modeord`. To run on another GPU, select
+it before you create the plan:
+
+::::{tab-set}
+
+:::{tab-item} Python
+:sync: python
+
+```python
+with cupy.cuda.Device(2):
+    x, SEs, phi2, traj = ...                    # arrays on device 2
+    plan = mr_aha.aha_nufft_plan(cfg, traj)     # plan.device == 2
+    AhAx = plan.apply(x, SEs, phi2)             # with device 2 current
+```
+
+:::
+
+:::{tab-item} MATLAB
+:sync: matlab
 
 ```matlab
 gpuDevice(3);                                   % CUDA device 2
@@ -266,24 +282,38 @@ plan = aha_nufft_plan(traj, config);            % plan.device is 3
 AhAx = plan.apply(x, SEs, phi2);                % x, SEs, phi2 on gpuDevice(3)
 ```
 
-`apply` refuses to run the plan on another GPU and raises an error instead:
+:::
 
-| Error identifier | Raised when |
-|---|---|
-| `MR_AHA:nufft:deviceChanged` | another `gpuDevice` is selected |
-| `MR_AHA:nufft:deviceReset` | the plan's GPU was reset (`reset(gpuDevice)`), or deselected and selected again |
+::::
 
-In both cases, delete the plan and create a new one on the current GPU. `AhA_cufinufft` builds
-its plan on the current GPU on every call. The `mr_aha` operator behaves the same way (see
-[Multi-GPU](multi-gpu.md)). On Apple silicon, the plan has no device binding, and `plan.device`
-is empty.
+| | Python | MATLAB |
+|---|---|---|
+| `plan.device` | CUDA ordinal (0-based) | `gpuDevice` index (1-based), so CUDA ordinal + 1 |
+| caller options that are overridden | `gpu_device_id` in `**nufft_opts`, `type1_opts`, `type2_opts` | `'gpu_device_id'` name-value pair, or a field of `type1_opts` / `type2_opts` |
+| `plan.device` on Apple silicon | `None` | empty |
+
+The plan refuses to run on another GPU and raises an error instead:
+
+| Language | Error | Raised when |
+|---|---|---|
+| Python | `RuntimeError` from `apply` | another device is current |
+| Python | `ValueError` from the constructor or `apply` | `traj`, `x`, `SEs`, `phi2` or `out` is on another device than the plan's |
+| MATLAB | `MR_AHA:nufft:deviceChanged` from `apply` | another `gpuDevice` is selected |
+| MATLAB | `MR_AHA:nufft:deviceReset` from `apply` | the plan's GPU was reset (`reset(gpuDevice)`), or deselected and selected again |
+
+In Python, call `apply` inside the plan's device context with arrays on that device. In MATLAB,
+delete the plan and create a new one on the current GPU. The one-shot functions (`mr_aha.aha_nufft`
+in Python, `AhA_cufinufft` in MATLAB) build their plan on the current GPU on every call. The
+`create_op` operator also runs on the current GPU (see [Multi-GPU](multi-gpu.md)). On Apple
+silicon, the plan is not bound to a device.
 
 ```{note}
-Before MR_AHA [#15](https://github.com/mikecjz/MR_AHA/pull/15), the MATLAB plan never set
-`gpu_device_id`. It ran cufinufft on device 0 whatever `gpuDevice` selected, and with any
-other GPU selected MATLAB crashed inside `cufinufft.mexa64`. The only workaround was
-`CUDA_VISIBLE_DEVICES`.
+Before MR_AHA [#15](https://github.com/mikecjz/MR_AHA/pull/15), the plan never set
+`gpu_device_id` in either language. It ran cufinufft on device 0 whatever GPU was current. With
+any other GPU current, MATLAB crashed inside `cufinufft.mexa64`, and Python aborted with
+`cudaErrorIllegalAddress`. The only workaround was `CUDA_VISIBLE_DEVICES`.
 ```
 
-If you call cufinufft's MATLAB interface directly in your own code, set
-`opts.gpu_device_id = gpuDevice().Index - 1` yourself for the same reason.
+If you call cufinufft directly in your own code, set `gpu_device_id` yourself for the same
+reason: `opts.gpu_device_id = gpuDevice().Index - 1` in MATLAB, or
+`gpu_device_id=cupy.cuda.runtime.getDevice()` in the Python `cufinufft.Plan`.

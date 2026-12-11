@@ -58,6 +58,16 @@ On one GPU:
 Multi-GPU, it checks every `toep_dist`, the remainder split by rank, the kernel copies on
 every GPU, memory leaks, and a forced allocation failure on another GPU.
 
+After the multi-GPU checks, `nufft_plan_device` selects a device other than CUDA device 0 and
+checks that `aha_nufft_plan`:
+
+* allocates only on that device (found from a probe allocation in `nvidia-smi`, so the check
+  does not depend on device ordering);
+* reports it as `plan.device`;
+* matches `create_op(..., method="nufft")` to `TOL_REF`;
+* raises `RuntimeError` from `apply` with another device current, and `ValueError` for an array
+  from another device.
+
 ```matlab
 check_op_matlab                                  % multi-GPU checks if several GPUs are visible
 check_op_matlab('multi', true, 'primary', 3, 'device_sets', {[3 4]})
