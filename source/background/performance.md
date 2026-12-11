@@ -518,7 +518,9 @@ The tests are described in [Testing](../development/testing.md). The checks behi
   - the current device is unchanged, and no memory leaks;
   - a GPU whose memory was filled on purpose gives a clean error that names that GPU.
 - **MATLAB device handling.** The MATLAB test also covers `clear mex`, `reset(gpuDevice)` and
-  switching `gpuDevice` under a live operator.
+  switching `gpuDevice` under a live operator. It also runs the NUFFT reference
+  (`aha_nufft_plan`, `AhA_cufinufft`) on a GPU other than device 0, checks that it allocates only
+  on that GPU, and checks the errors `apply` raises after a reset or a device switch.
 - **Reconstruction.** With the specialized kernels and coil groups, the 20-iteration CG solution
   of the stack problem moves by 2.5·10⁻⁶. That is the run-to-run noise of the NUFFT operator
   (2.8·10⁻⁶).

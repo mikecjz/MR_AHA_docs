@@ -250,3 +250,40 @@ one type-2 and one type-1 transform, and every application then only spreads, tr
 interpolates. The one-shot functions repeat the set-up on every call, so inside an iterative
 reconstruction build the plan once and reuse it. The Toeplitz path needs no plan per application, because
 `calc_toep` uses the trajectory once and the result, `phi2_toep`, lives on a Cartesian grid.
+
+**Which GPU (MATLAB, CUDA).** A MATLAB plan is bound to the GPU that is MATLAB's current
+`gpuDevice` when the plan is created, and its read-only property `plan.device` holds that
+1-based `gpuDevice` index. cufinufft does not follow the current CUDA device: it switches to its
+`gpu_device_id` option, which defaults to device 0. The plan therefore always passes the CUDA
+ordinal of its own GPU (`gpuDevice().Index - 1`, also correct under `CUDA_VISIBLE_DEVICES`) as
+`gpu_device_id`. A `'gpu_device_id'` given as a name-value pair or in `type1_opts` /
+`type2_opts` is overridden, like `floatprec` and `modeord`. To run on another GPU, select it
+before you create the plan:
+
+```matlab
+gpuDevice(3);                                   % CUDA device 2
+plan = aha_nufft_plan(traj, config);            % plan.device is 3
+AhAx = plan.apply(x, SEs, phi2);                % x, SEs, phi2 on gpuDevice(3)
+```
+
+`apply` refuses to run the plan on another GPU and raises an error instead:
+
+| Error identifier | Raised when |
+|---|---|
+| `MR_AHA:nufft:deviceChanged` | another `gpuDevice` is selected |
+| `MR_AHA:nufft:deviceReset` | the plan's GPU was reset (`reset(gpuDevice)`), or deselected and selected again |
+
+In both cases, delete the plan and create a new one on the current GPU. `AhA_cufinufft` builds
+its plan on the current GPU on every call. The `mr_aha` operator behaves the same way (see
+[Multi-GPU](multi-gpu.md)). On Apple silicon, the plan has no device binding, and `plan.device`
+is empty.
+
+```{note}
+Before MR_AHA [#15](https://github.com/mikecjz/MR_AHA/pull/15), the MATLAB plan never set
+`gpu_device_id`. It ran cufinufft on device 0 whatever `gpuDevice` selected, and with any
+other GPU selected MATLAB crashed inside `cufinufft.mexa64`. The only workaround was
+`CUDA_VISIBLE_DEVICES`.
+```
+
+If you call cufinufft's MATLAB interface directly in your own code, set
+`opts.gpu_device_id = gpuDevice().Index - 1` yourself for the same reason.
