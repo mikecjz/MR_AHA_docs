@@ -21,7 +21,11 @@ delete(op);                                          % frees the GPU memory
 | `'devices'` | `[]` (the current GPU), `'all'`, or 1-based `gpuDevice` indices; see [Multi-GPU](../guide/multi-gpu.md) |
 | `'mask'` | the mask of a masked operator |
 | `'toep_dist'`, `'share_primary'` | multi-GPU options; see [Multi-GPU](../guide/multi-gpu.md) |
-| `'nufft_opts'` | options of the NUFFT method |
+| `'nufft_opts'` | options of the NUFFT method; no `gpu_method` makes it bitwise reproducible (see [Reproducibility](../guide/operations.md#reproducibility)) |
+
+Applying one Toeplitz operator repeatedly gives bitwise-identical results. A new operator, or the
+NUFFT method, differs at the single-precision rounding level; see
+[Reproducibility](../guide/operations.md#reproducibility).
 
 ## Masked operator
 

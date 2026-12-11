@@ -60,7 +60,11 @@ A MATLAB `Phi2` stored as `[L, L, Ntrajs, Nz]` and read with h5py is row-major
 | `devices` | `None` | `None`: the current GPU only. `"all"`: every visible GPU. A list of CUDA ordinals: those GPUs (the current one always takes part). Coils are split over the GPUs. |
 | `toep_dist` | `"auto"` | Multi-GPU Toeplitz: how every GPU gets the kernel. `"split"`: each computes a share, and the shares are exchanged. `"replicate"`: each computes all of it. `"broadcast"`: one computes and copies to the others. `"auto"`: a cost model chooses. |
 | `share_primary` | `True` | Use `SEs` (and `mask`) in place instead of copying them. Do not modify them while the operator is open. |
-| `nufft_opts` | `None` | `method="nufft"`: `{"upsampfac": 2.0, "gpu_method": 0}`. |
+| `nufft_opts` | `None` | `method="nufft"`: `{"upsampfac": 2.0, "gpu_method": 0}`. No `gpu_method` makes the type-1 NUFFT bitwise reproducible; see [Reproducibility](../guide/operations.md#reproducibility). |
+
+Applying one Toeplitz operator repeatedly gives bitwise-identical results. A new operator, or the
+NUFFT method, differs at the single-precision rounding level; see
+[Reproducibility](../guide/operations.md#reproducibility).
 
 `op.kernel(k)` returns a read-only view of the Toeplitz kernel the operator holds on its `k`-th
 GPU, for example to save it.
