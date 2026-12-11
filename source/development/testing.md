@@ -58,8 +58,33 @@ On one GPU:
 Multi-GPU, it checks every `toep_dist`, the remainder split by rank, the kernel copies on
 every GPU, memory leaks, and a forced allocation failure on another GPU.
 
-`tests/check_op_matlab.m` is the MATLAB counterpart. Its multi-GPU checks run only with
-`MR_AHA_TEST_MGPU=1`.
+After the multi-GPU checks, `nufft_plan_device` selects a device other than CUDA device 0 and
+checks that `aha_nufft_plan`:
+
+* allocates only on that device (found from a probe allocation in `nvidia-smi`, so the check
+  does not depend on device ordering);
+* reports it as `plan.device`;
+* matches `create_op(..., method="nufft")` to `TOL_REF`;
+* raises `RuntimeError` from `apply` with another device current, and `ValueError` for an array
+  from another device.
+
+```matlab
+check_op_matlab                                  % multi-GPU checks if several GPUs are visible
+check_op_matlab('multi', true, 'primary', 3, 'device_sets', {[3 4]})
+```
+
+`tests/check_op_matlab.m` is the MATLAB counterpart. By default (`'multi'`, `'auto'`) it runs
+its multi-GPU checks only when more than one GPU is visible. `'primary'` selects the
+`gpuDevice` the single-GPU checks run on, and `'device_sets'` the GPU sets of the multi-GPU
+checks. When cufinufft's MATLAB interface is on the path, the multi-GPU checks also select a
+GPU other than CUDA device 0 and check that `aha_nufft_plan`:
+
+* allocates only on that GPU (found from a probe allocation in `nvidia-smi`, so the check does
+  not depend on device ordering);
+* reports it as `plan.device`;
+* gives the same result through `AhA_cufinufft` as `create_op(..., 'method', 'nufft')`, to
+  `1e-5`;
+* raises `MR_AHA:nufft:deviceChanged` and `MR_AHA:nufft:deviceReset`.
 
 ## Block-diagonal kernels
 
