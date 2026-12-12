@@ -523,6 +523,12 @@ The tests are described in [Testing](../development/testing.md). The checks behi
   other than device 0. They check that it allocates only on that GPU, and that it raises errors
   instead of running after a device switch, on arrays from another device (Python), or after a
   reset (MATLAB).
+- **Array devices.** The C test `tests/check_device.cu` and the Python and MATLAB tests pass
+  arrays of one GPU to calls that run on another. Every entry point refuses them with an error
+  instead of aborting, and outputs are allocated on the GPU the call runs on. The check adds no
+  synchronization: each pointer query takes about 0.4 µs on the host, and `op(x)` makes two.
+  On the stack problem (128×128×16, L = 8, 8 coils) the time of `op(x)` is unchanged (18.60 ms
+  against 18.58 ms).
 - **Reconstruction.** With the specialized kernels and coil groups, the 20-iteration CG solution
   of the stack problem moves by 2.5·10⁻⁶. That is the run-to-run noise of the NUFFT operator
   (2.8·10⁻⁶).

@@ -29,6 +29,7 @@ cmake --build build -j
 | `MR_AHA_BUILD_MATLAB` | `OFF` | `build/matlab/*.mexa64` / `*.mexmaca64` — needs `MATLAB_ROOT`; the CUDA gateways also need the Parallel Computing Toolbox |
 | `MR_AHA_METAL_PRECOMPILE` | `ON` | Metal only: precompile the shaders when `xcrun metal` works (they are always embedded as source too) |
 | `MR_AHA_BUILD_EXAMPLES` | `OFF` | `build/mr_example_aha` |
+| `MR_AHA_BUILD_TESTS` | `OFF` | CUDA only: the C tests, run with `ctest` in `build/`; see [Testing](../development/testing.md#c-tests) |
 | `MR_AHA_BUILD_CUFINUFFT_MATLAB` | `OFF` | `build/finufft/matlab/cufinufft.mexa64` + `.m` wrappers — finufft's own GPU MATLAB interface, needed by `aha_nufft_plan` and `AhA_cufinufft` |
 
 Set `MATLAB_ROOT` (or `-DMatlab_ROOT_DIR=...`) to your `matlabroot` before configuring with

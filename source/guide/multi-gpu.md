@@ -56,9 +56,13 @@ mr_op_create(&cfg, &in, &opt, &op);
 
 ## How the operator uses the GPUs
 
-* **Primary GPU.** Inputs and outputs live on the current GPU (MATLAB's `gpuDevice`, CuPy's
-  current device, or `config.gpu_device_id`), which always takes part. The current device is
-  unchanged on return. MATLAB uses the other GPUs only inside the library, so its "one GPU per
+* **Primary GPU.** Inputs and outputs live on the primary GPU, which always takes part: MATLAB's
+  `gpuDevice`, or in Python and C `config.gpu_device_id` (the current device when it is `-1`).
+  Inputs on another GPU are refused with an error before anything runs; see the device rules for
+  [C](../getting-started/c.md#which-gpu-the-arrays-live-on-cuda),
+  [Python](../getting-started/python.md#devices-cuda) and
+  [MATLAB](../getting-started/matlab.md#devices-cuda). The current device is unchanged on
+  return. MATLAB uses the other GPUs only inside the library, so its "one GPU per
   session" rule is not violated.
 * **How many GPUs.** With $C$ coils on $G$ GPUs the time is set by $\lceil C/G \rceil$ coils, so
   the smallest number of GPUs with the same $\lceil C/G \rceil$ is used: 12 coils on 5 GPUs use
