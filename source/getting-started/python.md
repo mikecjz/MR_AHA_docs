@@ -52,6 +52,35 @@ A MATLAB `Phi2` stored as `[L, L, Ntrajs, Nz]` and read with h5py is row-major
 `P.transpose(2, 3, 0, 1)`, plus an `fftshift` along kz if it is in natural order. See
 [Gram blocks](../guide/conventions.md#gram-blocks).
 
+## Devices (CUDA)
+
+Every call runs on one GPU:
+
+* `calc_mask`, `calc_toep` and `aha_toeplitz` run on `cfg.gpu_device_id`, or on CuPy's current
+  device when it is `-1` (the default of `make_config`);
+* an `AhAOp` runs on its primary device, chosen the same way when it is created. Applying it
+  later with another device current still runs it there.
+
+Every array argument, including `out`, must live on that GPU. An array on another GPU raises
+`ValueError` before anything runs, and the message names both devices:
+
+```text
+ValueError: x is on CUDA device 0, but this call runs on device 1; create it inside `with cupy.cuda.Device(1):` or run the call on device 0
+```
+
+Outputs that the functions allocate are created on the GPU the call runs on, whichever device
+is current. So a configuration with `gpu_device_id=2` works with device 0 current, as long as the
+inputs are on device 2:
+
+```python
+cfg2 = mr_aha.make_config("stack", (320, 320, 56), L=16, n_coils=12, gpu_device_id=2)
+K = mr_aha.calc_toep(cfg2, phi2, traj)      # phi2, traj on device 2; K is on device 2
+```
+
+The library checks the arrays again in C (see
+[the C rules](c.md#which-gpu-the-arrays-live-on-cuda)). On Apple silicon there is one GPU and
+nothing is checked.
+
 ## Options of `create_op`
 
 | argument | default | meaning |
@@ -86,11 +115,12 @@ op   = mr_aha.create_op(cfg, SEs, phi2, traj, mask)  # also sets cfg.num_masked
 ```python
 with mr_aha.create_op(cfg, SEs, phi2, traj, devices=[0, 1, 2, 3]) as op:
     for _ in range(n_iter):
-        y = op(x)     # x and y on the current CuPy device
+        y = op(x)     # x and y on the primary (the current CuPy device here)
     print(op.info)    # devices used, coils per device, how the kernel was made
 ```
 
-Every GPU applies its own coils, and the partial results are summed on the current CuPy device.
+Every GPU applies its own coils, and the partial results are summed on the primary device (see
+[Devices](#devices-cuda)).
 
 * With the Toeplitz method every GPU holds the whole kernel, which the GPUs compute in parallel
   (`toep_dist`).
@@ -130,7 +160,8 @@ Operations guide for the errors it raises otherwise.
 
 ## Low-level primitives
 
-`mr_aha.calc_toep(cfg, phi2, traj, mask)` computes the kernel on the current GPU, and
+`mr_aha.calc_toep(cfg, phi2, traj, mask)` computes the kernel on the GPU of
+[Devices](#devices-cuda), and
 `mr_aha.aha_toeplitz(cfg, x, SEs, phi2_toep, mask)` applies it once. Both are stateless;
 `aha_toeplitz` allocates its buffers on every call. Together they are what the Toeplitz operator
 does internally on one GPU.

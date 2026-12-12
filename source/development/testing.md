@@ -58,6 +58,19 @@ On one GPU:
 Multi-GPU, it checks every `toep_dist`, the remainder split by rank, the kernel copies on
 every GPU, memory leaks, and a forced allocation failure on another GPU.
 
+Before the multi-GPU checks, `array_device` keeps the first of `--devices` current and puts the
+arrays on the second. It checks that:
+
+* `calc_mask`, `calc_toep`, `aha_toeplitz` and `create_op` (both methods) raise `ValueError`
+  naming both devices;
+* a raw `mr_aha_toeplitz` call through ctypes, which skips the Python checks, raises `MRError`
+  from the library's own check;
+* with `gpu_device_id` set to the second device, the outputs of `calc_mask`, `calc_toep` and
+  `aha_toeplitz` are allocated there and match the same calls made with that device current;
+* an operator created with that `gpu_device_id` runs there, and refuses `x` or `out` from the
+  current device;
+* the current device is unchanged.
+
 After the multi-GPU checks, `nufft_plan_device` selects a device other than CUDA device 0 and
 checks that `aha_nufft_plan`:
 
@@ -85,6 +98,39 @@ GPU other than CUDA device 0 and check that `aha_nufft_plan`:
 * gives the same result through `AhA_cufinufft` as `create_op(..., 'method', 'nufft')`, to
   `1e-5`;
 * raises `MR_AHA:nufft:deviceChanged` and `MR_AHA:nufft:deviceReset`.
+
+With `'device_change'` on (the default), the multi-GPU checks also check the
+[device errors](../getting-started/matlab.md#devices-cuda):
+
+* `calc_mask`, `calc_toep` and `AhA_Toeplitz` raise `MR_AHA:<function>:wrongDevice` for a
+  `config.gpu_device_id` of another GPU, and the current GPU is unchanged;
+* with `config.gpu_device_id` set to the current GPU, they give the same results as with `-1`;
+* after `gpuDevice(k)` selects another GPU, `calc_mask`, `calc_toep`, `AhA_Toeplitz` and
+  `mr_aha.create_op` raise `MR_AHA:<function>:deviceChanged` for the old gpuArrays.
+
+## C tests
+
+```bash
+cmake -S . -B build -DMR_AHA_BUILD_TESTS=ON && cmake --build build -j
+cd build && ctest --output-on-failure
+CUDA_VISIBLE_DEVICES=3,6 ctest --output-on-failure      # choose the two GPUs
+```
+
+`MR_AHA_BUILD_TESTS` (CUDA only, default `OFF`) builds the C tests, which `ctest` runs from the
+build directory. `tests/check_device.cu` (`check_device`) checks the
+[array-location rules](../getting-started/c.md#which-gpu-the-arrays-live-on-cuda) of the C API on
+CUDA devices 0 and 1, with device 0 current. It needs two visible GPUs and is reported as skipped
+with fewer. It checks that:
+
+* every entry point that takes arrays returns `MR_ERR_INVALID_ARG` for an input or output on the
+  other GPU, with both devices in `mr_last_error`, and leaves the current device unchanged. This
+  holds with `gpu_device_id = -1` and with `gpu_device_id = 1`;
+* the same calls succeed with `gpu_device_id = 1` and all arrays on device 1;
+* a plan created with `-1` while device 1 is current stays bound to device 1, and refuses arrays
+  of device 0 and pageable host memory;
+* an operator runs on its primary device, and `mr_op_execute` refuses `x` or the output from
+  another device, and pageable host memory;
+* both devices report no error after the refused calls, since nothing was launched.
 
 ## Block-diagonal kernels
 
